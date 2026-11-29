@@ -16,6 +16,7 @@ import WalletTransaction from '../model/walletTransactionModel.js';
 import { prepareStoreOrder, reserveStoreOrderItems } from './storeController.js';
 import { recordCompanyProfit } from '../utils/companyLedger.js';
 import { addCalendarMonths } from '../utils/advertising.js';
+import { calculateWalletFundingProcessingFee } from '../utils/walletFundingPricing.js';
 
 const getPaystackSecret = () => process.env.PAYSTACK_SECRET_KEY?.trim();
 cloudinary.config({
@@ -25,8 +26,6 @@ cloudinary.config({
 });
 const getTemplateSourceCodeUrl = (product) => product.templateSourceCodeUrl
   || (Number(product.sourceArchiveVersion || 1) < 2 ? product.sourceCodeUrl : '');
-const WALLET_FUNDING_VAT_RATE = 0.075;
-const WALLET_FUNDING_VAT = 100;
 const DEFAULT_PROMOTION_DURATIONS = [
   { key: 'day', label: '1 day', days: 1, price: 0 },
   { key: 'week', label: '1 week', days: 7, price: 0 },
@@ -213,7 +212,7 @@ export const initializePaystackPayment = async (req, res) => {
   if (!secret) return res.status(503).json({ success: false, message: 'Paystack is not configured on the server.' });
 
   let amount = Number(req.body.amount);
-  let vatAmount = 0;
+  let processingFee = 0;
   let orderData = null;
   let adCampaign = null;
   let promotionData = null;
@@ -223,7 +222,7 @@ export const initializePaystackPayment = async (req, res) => {
     return res.status(400).json({ success: false, message: 'Enter a whole-number top-up between ₦100 and ₦5,000,000.' });
   }
   if (purpose === 'wallet_funding') {
-    vatAmount = Math.round(amount * WALLET_FUNDING_VAT_RATE) + WALLET_FUNDING_VAT;
+    processingFee = calculateWalletFundingProcessingFee(amount);
   }
   if (purpose === 'store_order') {
     try {
@@ -439,7 +438,7 @@ export const initializePaystackPayment = async (req, res) => {
       user: user._id,
       reference,
       amount,
-      vatAmount,
+      processingFee,
       purpose,
       campaign: adCampaign?._id || null,
       metadata: purpose === 'store_order'
@@ -465,12 +464,12 @@ export const initializePaystackPayment = async (req, res) => {
         user: user._id,
         type: 'credit',
         amount,
-        vatAmount,
+        processingFee,
         currency: payment.currency,
         balanceBefore: currentBalance,
         balanceAfter: currentBalance,
         status: 'pending',
-        description: `Wallet funding via Paystack (VAT ₦${vatAmount.toLocaleString('en-NG')}) is awaiting verification`,
+        description: `Wallet funding via Paystack (processing fee ₦${processingFee.toLocaleString('en-NG')}) is awaiting verification`,
         referenceType: 'paystack',
         referenceId: reference,
       });
@@ -480,7 +479,7 @@ export const initializePaystackPayment = async (req, res) => {
       method: 'POST',
       body: {
         email: user.email,
-        amount: (amount + vatAmount) * 100,
+        amount: (amount + processingFee) * 100,
         currency: 'NGN',
         reference,
         ...(callbackUrl ? { callback_url: callbackUrl } : {}),
@@ -488,7 +487,7 @@ export const initializePaystackPayment = async (req, res) => {
           user_id: String(user._id),
           purpose,
           wallet_amount: amount,
-          vat_amount: vatAmount,
+          processing_fee: processingFee,
           ...(adCampaign ? { campaign_id: String(adCampaign._id) } : {}),
           ...(promotionData ? {
             listing_id: promotionData.listingId,
@@ -534,8 +533,8 @@ export const initializePaystackPayment = async (req, res) => {
         reference,
         authorizationUrl: payment.authorizationUrl,
         amount,
-        vatAmount,
-        totalAmount: amount + vatAmount,
+        processingFee,
+        totalAmount: amount + processingFee,
         currency: 'NGN',
       },
     });
@@ -663,7 +662,8 @@ export const verifyPaystackPayment = async (req, res) => {
       }
       return res.status(409).json({ success: false, message: `Paystack payment status: ${result.data?.status || 'not confirmed'}.` });
     }
-    const expectedChargeAmount = (payment.amount + Number(payment.vatAmount || 0)) * 100;
+    const storedProcessingFee = Number(payment.processingFee || payment.vatAmount || 0);
+    const expectedChargeAmount = (payment.amount + storedProcessingFee) * 100;
     if (Number(result.data.amount) !== expectedChargeAmount || result.data.currency !== payment.currency || result.data.reference !== reference) {
       await failPendingPayment(payment, 'Verified Paystack amount, currency, or reference does not match the pending transaction.', result.data);
       return res.status(409).json({ success: false, message: 'Payment verification failed. No wallet credit or order confirmation was made.' });
@@ -717,26 +717,27 @@ export const verifyPaystackPayment = async (req, res) => {
           if (transaction) {
             transaction.type = 'credit';
             transaction.amount = currentPayment.amount;
-            transaction.vatAmount = currentPayment.vatAmount;
+            transaction.processingFee = Number(currentPayment.processingFee || currentPayment.vatAmount || 0);
+            transaction.vatAmount = 0;
             transaction.currency = currentPayment.currency;
             transaction.balanceBefore = balanceBefore;
             transaction.balanceAfter = user.walletBalance;
             transaction.status = 'completed';
             transaction.channel = String(result.data.channel || '');
             transaction.providerFee = Number(result.data.fees || 0) / 100;
-            transaction.description = `Wallet funding via Paystack (VAT ₦${Number(currentPayment.vatAmount || 0).toLocaleString('en-NG')})`;
+            transaction.description = `Wallet funding via Paystack (processing fee ₦${transaction.processingFee.toLocaleString('en-NG')})`;
             await transaction.save({ session });
           } else {
             await WalletTransaction.create([{
               user: user._id,
               type: 'credit',
               amount: currentPayment.amount,
-              vatAmount: currentPayment.vatAmount,
+              processingFee: Number(currentPayment.processingFee || currentPayment.vatAmount || 0),
               currency: currentPayment.currency,
               balanceBefore,
               balanceAfter: user.walletBalance,
               status: 'completed',
-              description: `Wallet funding via Paystack (VAT ₦${Number(currentPayment.vatAmount || 0).toLocaleString('en-NG')})`,
+              description: `Wallet funding via Paystack (processing fee ₦${Number(currentPayment.processingFee || currentPayment.vatAmount || 0).toLocaleString('en-NG')})`,
               referenceType: 'paystack',
               referenceId: reference,
               channel: String(result.data.channel || ''),

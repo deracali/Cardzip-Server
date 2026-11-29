@@ -19,6 +19,7 @@ import {
     createAdministrator,
     getWithdrawalPasskeyStatus,
     listAdminWithdrawals,
+    listAdministrators,
     listStaff,
     listTasks,
     reverseAdminWalletFunding,
@@ -53,6 +54,7 @@ adminRoute.put('/feature-settings', requireAdministrator, updateFeatureSettings)
 adminRoute.get('/withdrawal-passkey', requireAdministrator, getWithdrawalPasskeyStatus);
 adminRoute.post('/withdrawal-passkey/verify', requireAdministrator, verifyWithdrawalPasskey);
 adminRoute.put('/withdrawal-passkey', requireAdministrator, setWithdrawalPasskey);
+adminRoute.get('/administrators', requireSuperadmin, listAdministrators);
 adminRoute.post('/administrators', requireSuperadmin, requireWithdrawalPasskey, createAdministrator);
 adminRoute.post('/administrators/reset-password', requireSuperadmin, resetAdministratorPassword);
 adminRoute.put('/update/:id', updateAdmin);

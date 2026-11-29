@@ -3,6 +3,7 @@ import WalletTransaction from '../model/walletTransactionModel.js';
 import WithdrawalRequest from '../model/withdrawalRequestModel.js';
 import { createPaginationMetadata, parsePagination } from '../utils/pagination.js';
 import { auditWalletLedger } from '../utils/auditWalletLedger.js';
+import { sendAdminNotification } from './notificationService.js';
 import mongoose from 'mongoose';
 import { randomUUID } from 'node:crypto';
 
@@ -231,6 +232,15 @@ export const withdrawWallet = async (req, res) => {
     });
 
     const isRiskFailure = responseData.request.status === 'failed';
+    if (!isRiskFailure) {
+      void sendAdminNotification(
+        'New withdrawal request',
+        `${responseData.request.reference}: ₦${Number(responseData.request.amount || 0).toLocaleString('en-NG')} needs review.`,
+        { type: 'withdrawal_request', route: 'Withdrawals', reference: responseData.request.reference },
+      ).catch((notificationError) => {
+        console.error('Could not send withdrawal pending push notification:', notificationError);
+      });
+    }
     return res.status(isRiskFailure ? 409 : 201).json({
       success: !isRiskFailure,
       data: responseData,

@@ -170,6 +170,25 @@ export const listStaff = async (req, res) => {
   }
 };
 
+export const listAdministrators = async (req, res) => {
+  try {
+    const { page, limit, skip } = parsePagination(req.query, 20, 100);
+    const filter = { role: 'admin' };
+    const [administrators, totalItems] = await Promise.all([
+      Admin.find(filter).select('-password -resetCode -resetCodeExpires').sort({ createdAt: -1 }).skip(skip).limit(limit),
+      Admin.countDocuments(filter),
+    ]);
+    return res.json({
+      success: true,
+      data: administrators.map(serializeAdmin),
+      pagination: createPaginationMetadata(totalItems, page, limit),
+    });
+  } catch (error) {
+    console.error('List administrators error:', error);
+    return res.status(500).json({ success: false, message: 'Could not load administrator accounts.' });
+  }
+};
+
 export const createStaff = async (req, res) => {
   try {
     const { name, email, password, department = 'Operations', phone = '', visiblePages = [] } = req.body;
@@ -724,7 +743,7 @@ export const getAdminWalletFunding = async (req, res) => {
       Payment.find(filter)
         .populate('user', 'name email')
         .populate('reversedBy', 'name email')
-        .select('user reference providerReference amount vatAmount currency status channel providerFee failureReason reversedBy reversedAt createdAt updatedAt')
+        .select('user reference providerReference amount processingFee vatAmount currency status channel providerFee failureReason reversedBy reversedAt createdAt updatedAt')
         .sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
       Payment.countDocuments(filter),
       Payment.aggregate([

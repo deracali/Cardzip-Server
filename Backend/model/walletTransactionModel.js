@@ -4,6 +4,7 @@ const walletTransactionSchema = new mongoose.Schema({
   user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
   type: { type: String, enum: ['credit', 'debit', 'withdrawal'], required: true },
   amount: { type: Number, required: true },
+  processingFee: { type: Number, default: 0, min: 0 },
   vatAmount: { type: Number, default: 0, min: 0 },
   currency: { type: String, default: 'NGN' },
   balanceBefore: { type: Number, default: 0 },

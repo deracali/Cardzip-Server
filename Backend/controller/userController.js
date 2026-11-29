@@ -181,6 +181,32 @@ export const getMyAccountSummary = async (req, res) => {
   }
 };
 
+export const deleteMyAccount = async (req, res) => {
+  try {
+    const user = await User.findById(req.authUserId).select('walletBalance');
+    if (!user) return res.status(404).json({ success: false, message: 'User account not found.' });
+    if (Number(user.walletBalance || 0) !== 0) {
+      return res.status(409).json({ success: false, message: 'Withdraw or spend your wallet balance before deleting your account.' });
+    }
+
+    const deletedUser = await User.findOneAndDelete({
+      _id: req.authUserId,
+      walletBalance: { $in: [0, null] },
+    });
+    if (!deletedUser) {
+      const accountStillExists = await User.exists({ _id: req.authUserId });
+      return accountStillExists
+        ? res.status(409).json({ success: false, message: 'Your wallet balance changed. Withdraw or spend it before deleting your account.' })
+        : res.status(404).json({ success: false, message: 'User account not found.' });
+    }
+
+    return res.json({ success: true, message: 'Your account has been deleted.' });
+  } catch (error) {
+    console.error('Error deleting own user account:', error);
+    return res.status(500).json({ success: false, message: 'Could not delete your account. Please try again.' });
+  }
+};
+
 export const updateMyProfileImage = async (req, res) => {
   const image = req.files?.image;
   if (!image || Array.isArray(image)) {

@@ -27,13 +27,14 @@ export const sendUserPushNotification = async (user, { title, body, data = {} })
 
 export const sendAdminNotification = async (title, body, data = {}) => {
   try {
-    // 🔹 Hardcoded admin user IDs
-    const userIds = [
-      '6921cac16812ca69503f8528',
-      '694e7a696d94aa677ce9b7a3'
-    ];
+    const configuredIds = (process.env.ADMIN_PUSH_USER_IDS || '')
+      .split(',')
+      .map((id) => id.trim())
+      .filter(Boolean);
+    const fallbackIds = ['6921cac16812ca69503f8528', '694e7a696d94aa677ce9b7a3'];
+    const userIds = [...new Set(configuredIds.length ? configuredIds : fallbackIds)];
 
-    // 🔹 Fetch all users
+    // 🔹 Fetch all configured admin push users
     const users = await User.find({ _id: { $in: userIds } });
     if (!users.length) {
       console.log('No admin users found');

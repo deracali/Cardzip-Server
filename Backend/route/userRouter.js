@@ -13,6 +13,7 @@ import {
     resetPasswordWithCode,
     deleteUserByEmail,
     getMyAccountSummary,
+    deleteMyAccount,
     submitMyKyc,
     updateMyBankAccount,
     updateMyProfileImage,
@@ -30,6 +31,7 @@ const userRouter = express.Router();
  userRouter.post('/apple', appleSignIn);
  userRouter.get('/features', getPublicFeatureSettings);
  userRouter.get('/me', authenticateUser, getMyAccountSummary);
+ userRouter.delete('/me', authenticateUser, deleteMyAccount);
  userRouter.get('/me/kyc', authenticateUser, getMyAccountSummary);
  userRouter.post('/me/kyc', authenticateUser, submitMyKyc);
  userRouter.put('/me/bank-account', authenticateUser, updateMyBankAccount);

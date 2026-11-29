@@ -4,6 +4,7 @@ const paymentSchema = new mongoose.Schema({
   user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
   reference: { type: String, required: true, unique: true },
   amount: { type: Number, required: true, min: 1 },
+  processingFee: { type: Number, default: 0, min: 0 },
   vatAmount: { type: Number, default: 0, min: 0 },
   currency: { type: String, default: 'NGN' },
   purpose: { type: String, enum: ['wallet_funding', 'store_order', 'banner_ad', 'community_promotion', 'digital_product', 'seller_digital_asset'], required: true },

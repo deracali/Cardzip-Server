@@ -218,10 +218,10 @@ export const createGiftCard = async (req, res) => {
     });
 
     // ✅ Send admin notification automatically
-  sendAdminNotification(
-    '🎉 New Gift Card Created!',
-    `A new ${newGiftCard.type} gift card of ${newGiftCard.amount} ${newGiftCard.currency} has been created.`,
-    { type: 'gift_card_trade', route: '/(main)/cards' }
+  void sendAdminNotification(
+    'New pending gift-card review',
+    `A new ${newGiftCard.type} gift card of ${newGiftCard.amount} ${newGiftCard.currency} needs review.`,
+    { type: 'gift_card_trade', route: 'Pending Gift Card Reviews', tradeId: String(newGiftCard._id) }
   );
 
 
@@ -350,6 +350,52 @@ export const updateGiftCard = async (req, res) => {
   const payout = ngnAmount === undefined ? undefined : Number(String(ngnAmount).replace(/,/g, ''));
   if (payout !== undefined && (!Number.isFinite(payout) || payout < 0)) {
     return res.status(400).json({ success: false, message: 'Provide a valid naira payout amount.' });
+  }
+  if (status === 'failed') {
+    try {
+      if (req.admin?.role === 'staff') {
+        const assignedTask = await AdminTask.exists({
+          assignedTo: req.admin._id,
+          relatedGiftCard: req.params.id,
+          status: { $in: ['todo', 'in_progress'] },
+        });
+        if (!assignedTask) {
+          return res.status(403).json({ success: false, message: 'This trade must be assigned to you before you can review it.' });
+        }
+      }
+      const updatedGiftCard = await GiftCard.findOneAndUpdate(
+        { _id: req.params.id, status: 'pending' },
+        {
+          $set: {
+            status: 'failed',
+            statusUpdatedAt: new Date(),
+            companyFeedback: companyFeedback.trim().slice(0, 500),
+          },
+        },
+        { new: true, runValidators: true },
+      ).populate('user', 'name email');
+      if (!updatedGiftCard) {
+        const exists = await GiftCard.exists({ _id: req.params.id });
+        return exists
+          ? res.status(409).json({ success: false, message: 'This trade has already been reviewed.' })
+          : res.status(404).json({ success: false, message: 'Gift card trade not found.' });
+      }
+      if (req.admin?.role === 'staff') {
+        try {
+          await AdminTask.updateMany(
+            { assignedTo: req.admin._id, relatedGiftCard: updatedGiftCard._id, status: { $in: ['todo', 'in_progress'] } },
+            { $set: { status: 'completed' } },
+          );
+        } catch (taskError) {
+          console.error('Could not complete rejected gift-card review task:', taskError);
+        }
+      }
+      emitGiftCardTradeChange(updatedGiftCard);
+      return res.json({ success: true, data: updatedGiftCard, creditedAmountNgn: 0, referralRewardNgn: 0 });
+    } catch (err) {
+      console.error('Reject Gift Card Error:', err);
+      return res.status(500).json({ success: false, message: 'Could not reject this gift card trade.' });
+    }
   }
   let session;
   try {

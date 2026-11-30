@@ -95,7 +95,7 @@ export const withVtpassTvAuth = async (request) => {
     } catch (error) {
       if (!error.authFailure) throw error
       if (!hasKeyPair) {
-        error.message += ' API-key fallback is not configured; set VTPASS_API_KEY (or the legacy vtpassPublicKey) and VTPASS_SECRET_KEY.'
+        error.message += ' API-key fallback is not configured; set VTPASS_API_KEY (or legacy vtpassPublicKey) and VTPASS_SECRET_KEY.'
         throw error
       }
     }

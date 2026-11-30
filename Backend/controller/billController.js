@@ -7,9 +7,57 @@ import WalletTransaction from '../model/walletTransactionModel.js';
 import { createPaginationMetadata, parsePagination } from '../utils/pagination.js';
 import { withVtpassAuth, withVtpassTvAuth } from '../utils/vtpassAuth.js';
 import { recordCompanyProfit } from '../utils/companyLedger.js';
+import { createVtpassRequestId } from '../utils/vtpassRequestId.js';
 
 const VTPASS_BASE_URL = (process.env.VTPASS_BASE_URL || 'https://sandbox.vtpass.com/api').replace(/\/+$/, '');
 const VTPASS_PAYMENT_TIMEOUT_MS = 45000;
+const safeVtpassUrl = (path = '') => {
+  try {
+    const url = new URL(`${VTPASS_BASE_URL}${path}`);
+    return `${url.origin}${url.pathname}`;
+  } catch {
+    return '[invalid VTPASS_BASE_URL]';
+  }
+};
+const redactDiagnosticText = (value) => (
+  typeof value === 'string'
+    ? value
+      .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[redacted email]')
+      .replace(/\b(?:\+?234|0)\s*[\d\s-]{9,14}\b/g, '[redacted number]')
+      .slice(0, 200)
+    : null
+);
+const getVtpassResponseLogFields = (data) => ({
+  providerCode: data?.code ?? null,
+  responseDescription: redactDiagnosticText(data?.response_description || data?.message || data?.error),
+  transactionStatus: data?.content?.transactions?.status ?? null,
+  providerResponseRequestId: data?.requestId ?? null,
+});
+const logVtpassFailure = ({ operation, error, requestSent, bill, requestId }) => {
+  console.error(`[VTPass] ${operation} request failed`, {
+    endpoint: safeVtpassUrl(operation === 'payment' ? '/pay' : '/requery'),
+    cardzipReference: bill?.reference ?? null,
+    providerRequestId: bill?.providerRequestId || requestId || null,
+    serviceID: bill?.serviceID ?? null,
+    requestSent,
+    httpStatus: error.response?.status ?? error.statusCode ?? null,
+    errorCode: error.code ?? null,
+    authFailure: Boolean(error.authFailure),
+    ...getVtpassResponseLogFields(error.response?.data || error.providerResponse),
+    errorMessage: redactDiagnosticText(error.message),
+  });
+};
+
+console.info('[VTPass] configuration', {
+  baseUrl: safeVtpassUrl(),
+  apiKeyConfigured: Boolean(
+    process.env.VTPASS_API_KEY?.trim() ||
+    process.env.vtpassPublicKey?.trim()
+  ),
+  secretKeyConfigured: Boolean(process.env.VTPASS_SECRET_KEY?.trim()),
+  publicKeyConfigured: Boolean(process.env.VTPASS_PUBLIC_KEY?.trim()),
+});
+
 const VTPASS_FAILURE_CODES = new Set([
   '010', '011', '012', '013', '016', '017', '018', '019', '021', '022',
   '023', '024', '028', '030', '031', '032', '034', '035', '040', '091',
@@ -35,7 +83,6 @@ export const billServiceIds = {
 };
 
 const newBillReference = () => `BILL-${randomUUID().replace(/-/g, '').slice(0, 18).toUpperCase()}`;
-const newProviderRequestId = () => `${new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14)}${randomUUID().slice(0, 8).toUpperCase()}`;
 const getVariations = (response) => [
   response?.content?.variations,
   response?.data?.content?.variations,
@@ -198,7 +245,7 @@ const normalizeBillRequest = async (body) => {
     amount,
     quantity,
     currency: 'NGN',
-    providerRequestId: newProviderRequestId(),
+    providerRequestId: createVtpassRequestId(),
   };
 };
 
@@ -213,11 +260,29 @@ const submitToVtpass = async (bill) => {
     ...(bill.category === 'WAEC PINs' ? { quantity: bill.quantity } : {}),
   };
 
+  let requestSent = false;
   try {
-    const response = await withVtpassAuth((headers) => axios.post(`${VTPASS_BASE_URL}/pay`, payload, {
-      headers,
-      timeout: VTPASS_PAYMENT_TIMEOUT_MS,
-    }));
+    const response = await withVtpassAuth((headers) => {
+      requestSent = true;
+      console.info('[VTPass] payment request started', {
+        endpoint: safeVtpassUrl('/pay'),
+        cardzipReference: bill.reference,
+        providerRequestId: bill.providerRequestId,
+        serviceID: bill.serviceID,
+      });
+      return axios.post(`${VTPASS_BASE_URL}/pay`, payload, {
+        headers,
+        timeout: VTPASS_PAYMENT_TIMEOUT_MS,
+      });
+    });
+    console.info('[VTPass] payment response received', {
+      endpoint: safeVtpassUrl('/pay'),
+      cardzipReference: bill.reference,
+      providerRequestId: bill.providerRequestId,
+      serviceID: bill.serviceID,
+      httpStatus: response.status,
+      ...getVtpassResponseLogFields(response.data),
+    });
 
     if (isVtpassDefinitiveFailure(response.data)) {
       const error = new Error(messageFrom({ response: { data: response.data } }));
@@ -226,6 +291,7 @@ const submitToVtpass = async (bill) => {
     }
     return response.data;
   } catch (error) {
+    logVtpassFailure({ operation: 'payment', error, requestSent, bill });
     if (isProviderConnectionError(error)) {
       const timeoutError = new Error('The bill provider timed out. Please retry in a few moments.');
       timeoutError.statusCode = 503;
@@ -237,12 +303,31 @@ const submitToVtpass = async (bill) => {
 };
 
 const requeryVtpass = async (requestId) => {
-  const response = await withVtpassAuth((headers) => axios.post(
-    `${VTPASS_BASE_URL}/requery`,
-    { request_id: requestId },
-    { headers, timeout: 10000 },
-  ));
-  return response.data;
+  let requestSent = false;
+  try {
+    const response = await withVtpassAuth((headers) => {
+      requestSent = true;
+      console.info('[VTPass] requery request started', {
+        endpoint: safeVtpassUrl('/requery'),
+        providerRequestId: requestId,
+      });
+      return axios.post(
+        `${VTPASS_BASE_URL}/requery`,
+        { request_id: requestId },
+        { headers, timeout: 10000 },
+      );
+    });
+    console.info('[VTPass] requery response received', {
+      endpoint: safeVtpassUrl('/requery'),
+      providerRequestId: requestId,
+      httpStatus: response.status,
+      ...getVtpassResponseLogFields(response.data),
+    });
+    return response.data;
+  } catch (error) {
+    logVtpassFailure({ operation: 'requery', error, requestSent, requestId });
+    throw error;
+  }
 };
 
 const getPublicBill = (bill) => ({
@@ -262,6 +347,7 @@ const getPublicBill = (bill) => ({
   quantity: bill.quantity,
   currency: bill.currency,
   status: bill.status,
+  providerRequestId: bill.providerRequestId,
   providerReference: bill.providerReference,
   providerResponse: bill.providerResponse,
   token: getElectricityToken(bill.providerResponse),
@@ -373,7 +459,13 @@ const requeryWalletBill = async (bill) => {
       bill.failureReason = 'VTPass is still processing this payment. Check payment history shortly; do not submit it again.';
       await bill.save();
     } catch (error) {
-      console.error('Requery VTPass bill payment error:', error);
+      console.error('[VTPass] wallet requery attempt failed', {
+        cardzipReference: bill.reference,
+        providerRequestId: bill.providerRequestId,
+        attempt: attempt + 1,
+        httpStatus: error.response?.status ?? error.statusCode ?? null,
+        errorCode: error.code ?? null,
+      });
     }
   }
 };
@@ -395,6 +487,7 @@ const processWalletBillPayment = async (billId) => {
   } catch (error) {
     const providerResponse = error.providerResponse || error.response?.data || null;
     const definitiveFailure = isVtpassDefinitiveFailure(providerResponse || error.response?.data)
+      || Boolean(error.authFailure)
       || Boolean(error.response && error.response.status < 500 && !error.response?.data?.code);
     if (definitiveFailure) {
       try {
@@ -686,7 +779,13 @@ const requeryPaystackBill = async (bill, paystackTransaction) => {
       bill.failureReason = 'VTPass is still processing this payment. Check payment history shortly; do not submit it again.';
       await bill.save();
     } catch (error) {
-      console.error('Requery VTPass Paystack bill payment error:', error);
+      console.error('[VTPass] Paystack requery attempt failed', {
+        cardzipReference: bill.reference,
+        providerRequestId: bill.providerRequestId,
+        attempt: attempt + 1,
+        httpStatus: error.response?.status ?? error.statusCode ?? null,
+        errorCode: error.code ?? null,
+      });
     }
   }
 };
@@ -705,6 +804,7 @@ const processPaystackBillPayment = async (bill, paystackTransaction) => {
   } catch (error) {
     const providerResponse = error.providerResponse || error.response?.data || null;
     const definitiveFailure = isVtpassDefinitiveFailure(providerResponse || error.response?.data)
+      || Boolean(error.authFailure)
       || Boolean(error.response && error.response.status < 500 && !error.response?.data?.code);
     if (definitiveFailure) {
       const refund = await refundPaystackBill(bill, paystackTransaction).catch(() => ({ ok: false, reference: '', status: 'failed' }));
@@ -818,6 +918,24 @@ export const getBillPaymentHistory = async (req, res) => {
   } catch (error) {
     console.error('Get bill payment history error:', error);
     return res.status(500).json({ success: false, message: 'Could not load bill payment history.' });
+  }
+};
+
+export const getBillPaymentStatus = async (req, res) => {
+  const reference = String(req.params.reference || '').trim();
+  if (!reference) {
+    return res.status(400).json({ success: false, message: 'A bill payment reference is required.' });
+  }
+
+  try {
+    const bill = await BillPayment.findOne({ reference, user: req.authUserId });
+    if (!bill) {
+      return res.status(404).json({ success: false, message: 'Bill payment not found.' });
+    }
+    return res.json({ success: true, data: { billPayment: getPublicBill(bill) } });
+  } catch (error) {
+    console.error('Get bill payment status error:', error);
+    return res.status(500).json({ success: false, message: 'Could not load bill payment status.' });
   }
 };
 

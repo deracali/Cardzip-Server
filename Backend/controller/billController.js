@@ -8,6 +8,7 @@ import { createPaginationMetadata, parsePagination } from '../utils/pagination.j
 import { withVtpassAuth, withVtpassTvAuth } from '../utils/vtpassAuth.js';
 import { recordCompanyProfit } from '../utils/companyLedger.js';
 import { createVtpassRequestId } from '../utils/vtpassRequestId.js';
+import { getBillTotalAmount, getBillVatAmount } from '../utils/billPricing.js';
 
 const VTPASS_BASE_URL = (process.env.VTPASS_BASE_URL || 'https://sandbox.vtpass.com/api').replace(/\/+$/, '');
 const VTPASS_PAYMENT_TIMEOUT_MS = 45000;
@@ -243,6 +244,7 @@ const normalizeBillRequest = async (body) => {
     customerName: String(customer.Customer_Name || customer.customerName || customer.name || ''),
     customerAddress: String(customer.Customer_Address || customer.customerAddress || customer.address || ''),
     amount,
+    vatAmount: getBillVatAmount(category),
     quantity,
     currency: 'NGN',
     providerRequestId: createVtpassRequestId(),
@@ -344,6 +346,8 @@ const getPublicBill = (bill) => ({
   customerName: bill.customerName,
   customerAddress: bill.customerAddress,
   amount: bill.amount,
+  vatAmount: Number(bill.vatAmount || 0),
+  totalAmount: getBillTotalAmount(bill),
   quantity: bill.quantity,
   currency: bill.currency,
   status: bill.status,
@@ -400,13 +404,14 @@ const refundWalletBill = async (billId, reason, providerResponse = null) => {
       const balanceBefore = Number(user.walletBalance || 0);
       const updatedUser = await User.findOneAndUpdate(
         { _id: user._id },
-        { $inc: { walletBalance: bill.amount }, $set: { walletCurrency: user.walletCurrency || 'NGN' } },
+        { $inc: { walletBalance: getBillTotalAmount(bill) }, $set: { walletCurrency: user.walletCurrency || 'NGN' } },
         { new: true, session },
       );
       const [refundTransaction] = await WalletTransaction.create([{
         user: user._id,
         type: 'credit',
-        amount: bill.amount,
+        amount: getBillTotalAmount(bill),
+        vatAmount: Number(bill.vatAmount || 0),
         currency: bill.currency,
         balanceBefore,
         balanceAfter: Number(updatedUser.walletBalance || 0),
@@ -442,6 +447,16 @@ const completeVtpassBill = async (bill, providerResponse) => {
       basisAmount: bill.amount,
       user: bill.user,
     });
+    if (Number(bill.vatAmount || 0) > 0) {
+      await recordCompanyProfit({
+        referenceType: 'bill_vat_fee',
+        referenceId: bill.reference,
+        basisAmount: bill.vatAmount,
+        grossAmount: bill.vatAmount,
+        description: `${bill.category} bill VAT`,
+        user: bill.user,
+      });
+    }
   } catch (accountingError) {
     console.error('Record company profit for VTPass bill payment error:', accountingError);
   }
@@ -533,13 +548,14 @@ export const payBillWithWallet = async (req, res) => {
         throw error;
       }
       const balanceBefore = Number(user.walletBalance || 0);
-      if (balanceBefore < request.amount) {
+      const totalAmount = request.amount + request.vatAmount;
+      if (balanceBefore < totalAmount) {
         insufficientBalance = true;
         return;
       }
       const updatedUser = await User.findOneAndUpdate(
-        { _id: user._id, walletBalance: { $gte: request.amount } },
-        { $inc: { walletBalance: -request.amount }, $set: { walletCurrency: user.walletCurrency || 'NGN' } },
+        { _id: user._id, walletBalance: { $gte: totalAmount } },
+        { $inc: { walletBalance: -totalAmount }, $set: { walletCurrency: user.walletCurrency || 'NGN' } },
         { new: true, session },
       );
       if (!updatedUser) {
@@ -555,12 +571,13 @@ export const payBillWithWallet = async (req, res) => {
       const [debit] = await WalletTransaction.create([{
         user: user._id,
         type: 'debit',
-        amount: request.amount,
+        amount: totalAmount,
+        vatAmount: request.vatAmount,
         currency: 'NGN',
         balanceBefore,
         balanceAfter: Number(updatedUser.walletBalance || 0),
         status: 'completed',
-        description: `${request.category} payment · ${request.serviceName}`,
+        description: `${request.category} payment · ${request.serviceName}${request.vatAmount ? ` (VAT ₦${request.vatAmount.toLocaleString('en-NG')})` : ''}`,
         referenceType: 'bill_payment',
         referenceId: createdBill.reference,
       }], { session });
@@ -653,7 +670,7 @@ export const initializeBillPaystackPayment = async (req, res) => {
       method: 'POST',
       body: {
         email: user.email,
-        amount: bill.amount * 100,
+        amount: getBillTotalAmount(bill) * 100,
         currency: 'NGN',
         reference: bill.reference,
         ...(callbackUrl ? { callback_url: callbackUrl } : {}),
@@ -675,6 +692,8 @@ export const initializeBillPaystackPayment = async (req, res) => {
         authorizationUrl: result.data.authorization_url,
         callbackUrl,
         amount: bill.amount,
+        vatAmount: Number(bill.vatAmount || 0),
+        totalAmount: getBillTotalAmount(bill),
         currency: 'NGN',
       },
     });
@@ -708,7 +727,7 @@ export const initializeTelegramBillPaystackPayment = async (userId, chatId, body
       method: 'POST',
       body: {
         email: user.email,
-        amount: bill.amount * 100,
+        amount: getBillTotalAmount(bill) * 100,
         currency: 'NGN',
         reference: bill.reference,
         ...(callbackUrl ? { callback_url: callbackUrl } : {}),
@@ -734,6 +753,8 @@ export const initializeTelegramBillPaystackPayment = async (userId, chatId, body
       reference: bill.reference,
       authorizationUrl: result.data.authorization_url,
       amount: bill.amount,
+      vatAmount: Number(bill.vatAmount || 0),
+      totalAmount: getBillTotalAmount(bill),
       currency: 'NGN',
       bill,
     };
@@ -748,7 +769,7 @@ export const initializeTelegramBillPaystackPayment = async (userId, chatId, body
   }
 };
 
-const refundPaystackBill = async (bill, transaction, amountKobo = bill.amount * 100) => {
+const refundPaystackBill = async (bill, transaction, amountKobo = getBillTotalAmount(bill) * 100) => {
   const { response, result } = await requestPaystack('https://api.paystack.co/refund', {
     method: 'POST',
     body: { transaction, amount: amountKobo },
@@ -851,7 +872,7 @@ export const verifyBillPaystackPayment = async (req, res) => {
       }
       return res.status(409).json({ success: false, message: bill.failureReason || `Paystack payment status: ${result.data?.status || 'not confirmed'}.`, data: { billPayment: getPublicBill(bill) } });
     }
-    if (Number(result.data.amount) !== bill.amount * 100 || result.data.currency !== 'NGN' || result.data.reference !== reference) {
+    if (Number(result.data.amount) !== getBillTotalAmount(bill) * 100 || result.data.currency !== 'NGN' || result.data.reference !== reference) {
       const refund = await refundPaystackBill(bill, result.data.id || reference, Number(result.data.amount)).catch(() => ({ ok: false, reference: '', status: 'failed' }));
       bill.status = 'failed';
       bill.refundStatus = refund.ok ? 'pending' : 'failed';

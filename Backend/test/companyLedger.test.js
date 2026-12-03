@@ -15,3 +15,7 @@ test('Paystack top-ups and monthly maintenance add their fixed company income', 
   assert.equal(calculateCompanyProfit(1, 'paystack_topup_fee'), 50);
   assert.equal(calculateCompanyProfit(1, 'wallet_maintenance_fee'), 100);
 });
+
+test('electricity and TV VAT is recorded as full company income', () => {
+  assert.equal(calculateCompanyProfit(100, 'bill_vat_fee'), 100);
+});

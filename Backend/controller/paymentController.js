@@ -830,6 +830,7 @@ export const verifyPaystackPayment = async (req, res) => {
           const endAt = addCalendarMonths(campaign.startAt, campaign.months);
           campaign.endAt = endAt;
           campaign.status = 'pending_review';
+          campaign.paymentMethod = 'paystack';
           campaign.paidAt = new Date();
           await campaign.save({ session });
           placement.reservedUntil = endAt;
@@ -857,6 +858,7 @@ export const verifyPaystackPayment = async (req, res) => {
             throw transactionError;
           }
           pushCampaign.status = 'pending_review';
+          pushCampaign.paymentMethod = 'paystack';
           pushCampaign.paidAt = new Date();
           await pushCampaign.save({ session });
           await recordCompanyProfit({

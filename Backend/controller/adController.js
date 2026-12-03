@@ -5,6 +5,7 @@ import AdCampaign from '../model/adCampaignModel.js';
 import CampaignAnalyticsEvent from '../model/campaignAnalyticsEventModel.js';
 import AdPlacement from '../model/adPlacementModel.js';
 import { addCalendarMonths } from '../utils/advertising.js';
+import { requestBannerAdRefund } from '../utils/bannerAdRefund.js';
 import { createPaginationMetadata, parsePagination } from '../utils/pagination.js';
 
 cloudinary.config({
@@ -419,12 +420,39 @@ export const reviewAdCampaign = async (req, res) => {
     return res.status(400).json({ success: false, message: 'Advertisement campaign is invalid.' });
   }
   try {
-    const campaign = await AdCampaign.findOneAndUpdate(
+    let campaign = await AdCampaign.findOneAndUpdate(
       { _id: req.params.id, status: 'pending_review' },
-      { $set: { status, reviewNote, reviewedAt: new Date() } },
+      {
+        $set: {
+          status,
+          reviewNote,
+          reviewedAt: new Date(),
+          ...(status === 'rejected' ? { refundStatus: 'pending', refundRequestedAt: new Date() } : {}),
+        },
+      },
       { new: true, runValidators: true },
     ).populate('advertiser', 'name email').populate('placement', 'format location');
     if (!campaign) return res.status(404).json({ success: false, message: 'Pending advertisement campaign not found.' });
+    if (status === 'rejected') {
+      try {
+        await requestBannerAdRefund(campaign);
+      } catch (refundError) {
+        console.error(`Banner ad refund requires attention for ${campaign._id}:`, refundError);
+        const updatedCampaign = await AdCampaign.findById(campaign._id)
+          .populate('advertiser', 'name email')
+          .populate('placement', 'format location')
+          .lean();
+        return res.status(502).json({
+          success: false,
+          message: refundError.message,
+          data: updatedCampaign,
+        });
+      }
+      campaign = await AdCampaign.findById(campaign._id)
+        .populate('advertiser', 'name email')
+        .populate('placement', 'format location')
+        .lean();
+    }
     return res.json({ success: true, data: campaign });
   } catch (error) {
     console.error('Review ad campaign error:', error);

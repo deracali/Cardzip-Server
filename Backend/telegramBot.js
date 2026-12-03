@@ -258,9 +258,13 @@ const startBillCheckout = async (chatId, session) => {
   };
   const { data } = await callBackend('POST', '/telegram/bills/initialize', { chatId, bill });
   await clearSession(chatId);
+  const vatAmount = Number(data.data.vatAmount || 0);
+  const priceSummary = vatAmount > 0
+    ? `₦${Number(data.data.amount).toLocaleString('en-NG')} + ₦${vatAmount.toLocaleString('en-NG')} VAT = ₦${Number(data.data.totalAmount).toLocaleString('en-NG')}`
+    : `₦${Number(data.data.totalAmount ?? data.data.amount).toLocaleString('en-NG')}`;
   await bot.sendMessage(
     chatId,
-    `Paystack checkout is ready for ${data.data.serviceName}${data.data.packageName ? ` — ${data.data.packageName}` : ''}, ₦${Number(data.data.amount).toLocaleString('en-NG')}.\n\nTap Pay with Paystack below. Cardzip processes the bill only after Paystack confirms payment. You will receive a status message; if the provider is still processing, check Bill History in Cardzip for updates.`,
+    `Paystack checkout is ready for ${data.data.serviceName}${data.data.packageName ? ` — ${data.data.packageName}` : ''}, ${priceSummary}.\n\nTap Pay with Paystack below. Cardzip processes the bill only after Paystack confirms payment. You will receive a status message; if the provider is still processing, check Bill History in Cardzip for updates.`,
     {
       reply_markup: {
         inline_keyboard: [[{ text: 'Pay with Paystack', url: data.data.authorizationUrl }]],

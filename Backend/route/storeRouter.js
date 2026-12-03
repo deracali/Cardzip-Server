@@ -68,6 +68,7 @@ import {
   reviewPushAd,
   updatePushAdPricing,
 } from '../controller/pushAdController.js';
+import { payBannerAdWithWallet, payPushAdWithWallet } from '../controller/walletAdController.js';
 import {
   getAdminCommunityPromotionPricing,
   listAdminCommunityPromotions,
@@ -82,8 +83,10 @@ const storeRouter = express.Router();
 storeRouter.get('/ads/placements', listAdPlacements);
 storeRouter.get('/ads/current/:key', getCurrentAd);
 storeRouter.post('/ads/campaigns', authenticateUser, createAdCampaignCheckout);
+storeRouter.post('/ads/campaigns/:id/pay-wallet', authenticateUser, payBannerAdWithWallet);
 storeRouter.get('/ads/push-pricing', getPushAdPricing);
 storeRouter.post('/ads/push-campaigns', authenticateUser, createPushAdCheckout);
+storeRouter.post('/ads/push-campaigns/:id/pay-wallet', authenticateUser, payPushAdWithWallet);
 storeRouter.get('/ads/my-push-campaigns', authenticateUser, listMyPushAds);
 storeRouter.get('/ads/my-campaigns', authenticateUser, listMyAdCampaigns);
 storeRouter.post('/ads/campaigns/:id/events', trackAdCampaignEvent);

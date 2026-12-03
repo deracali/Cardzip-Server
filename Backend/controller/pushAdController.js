@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import PushAdCampaign from '../model/pushAdCampaignModel.js';
 import PushAdSettings from '../model/pushAdSettingsModel.js';
 import { createPaginationMetadata, parsePagination } from '../utils/pagination.js';
+import { requestPushAdRefund } from '../utils/pushAdRefund.js';
 
 const getSettings = async () => PushAdSettings.findOneAndUpdate(
   { key: 'default' },
@@ -143,7 +144,7 @@ export const reviewPushAd = async (req, res) => {
     return res.status(400).json({ success: false, message: 'The final send time must be in the future.' });
   }
   try {
-    const campaign = await PushAdCampaign.findOneAndUpdate(
+    let campaign = await PushAdCampaign.findOneAndUpdate(
       { _id: req.params.id, status: 'pending_review' },
       {
         $set: {
@@ -151,11 +152,31 @@ export const reviewPushAd = async (req, res) => {
           scheduledAt: status === 'scheduled' ? scheduledAt : null,
           reviewNote,
           reviewedAt: new Date(),
+          ...(status === 'rejected' ? { refundStatus: 'pending', refundRequestedAt: new Date() } : {}),
         },
       },
       { new: true, runValidators: true },
     ).populate('advertiser', 'name email');
     if (!campaign) return res.status(404).json({ success: false, message: 'Pending push advertisement request not found.' });
+    if (status === 'rejected') {
+      try {
+        await requestPushAdRefund(campaign);
+      } catch (refundError) {
+        console.error(`Push ad refund requires attention for ${campaign._id}:`, refundError);
+        const updatedCampaign = await PushAdCampaign.findById(campaign._id)
+          .populate('advertiser', 'name email')
+          .select('-deliveryErrors')
+          .lean();
+        return res.status(502).json({
+          success: false,
+          message: refundError.message,
+          data: updatedCampaign,
+        });
+      }
+      campaign = await PushAdCampaign.findById(campaign._id)
+        .populate('advertiser', 'name email')
+        .lean();
+    }
     return res.json({ success: true, data: campaign });
   } catch (error) {
     console.error('Review push ad error:', error);

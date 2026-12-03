@@ -15,6 +15,7 @@ const billPaymentSchema = new mongoose.Schema({
   customerName: { type: String, default: '' },
   customerAddress: { type: String, default: '' },
   amount: { type: Number, required: true, min: 1 },
+  vatAmount: { type: Number, default: 0, min: 0 },
   quantity: { type: Number, default: 1 },
   currency: { type: String, default: 'NGN' },
   status: { type: String, enum: ['pending', 'processing', 'completed', 'failed'], default: 'pending', index: true },

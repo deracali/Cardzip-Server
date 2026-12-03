@@ -13,6 +13,7 @@ const companyLedgerSchema = new mongoose.Schema({
       'gift_card_trade',
       'paystack_topup_fee',
       'wallet_maintenance_fee',
+      'bill_vat_fee',
     ],
     required: true,
   },

@@ -9,7 +9,13 @@ const pushAdCampaignSchema = new mongoose.Schema({
   scheduledAt: { type: Date, default: null, index: true },
   amount: { type: Number, required: true, min: 1 },
   paymentReference: { type: String, default: '', index: true },
+  paymentMethod: { type: String, enum: ['wallet', 'paystack'], default: null },
   paidAt: { type: Date, default: null },
+  refundStatus: { type: String, enum: ['not_required', 'pending', 'completed', 'failed'], default: 'not_required' },
+  refundReference: { type: String, default: '' },
+  refundRequestedAt: { type: Date, default: null },
+  refundedAt: { type: Date, default: null },
+  refundFailureReason: { type: String, default: '', trim: true, maxlength: 500 },
   reviewedAt: { type: Date, default: null },
   reviewNote: { type: String, default: '', trim: true, maxlength: 500 },
   status: {

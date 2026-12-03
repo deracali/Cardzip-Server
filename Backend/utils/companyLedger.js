@@ -14,6 +14,7 @@ export const COMPANY_PROFIT_RATES = {
   gift_card_trade: 60,
   paystack_topup_fee: 50,
   wallet_maintenance_fee: 100,
+  bill_vat_fee: 1,
 };
 
 export const calculateCompanyProfit = (amount, referenceType) => {

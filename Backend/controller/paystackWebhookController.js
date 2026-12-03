@@ -5,6 +5,8 @@ import VirtualNumberTransaction from '../model/virtualNumberTransactionModel.js'
 import { verifyBillPaystackPayment } from './billController.js';
 import { verifyPaystackPayment } from './paymentController.js';
 import { notifyTelegramBillPayment } from './telegramController.js';
+import { processPushAdRefundWebhook } from '../utils/pushAdRefund.js';
+import { processBannerAdRefundWebhook } from '../utils/bannerAdRefund.js';
 
 const executePaymentVerifier = async (handler, record, reference) => {
   let statusCode = 200;
@@ -62,6 +64,16 @@ const isValidPaystackSignature = (rawBody, signature) => {
 export const createPaystackWebhookHandler = (verifyVirtualNumberPayment) => async (req, res) => {
   if (!isValidPaystackSignature(req.rawBody, req.headers['x-paystack-signature'])) {
     return res.status(401).json({ success: false, message: 'Invalid Paystack webhook signature.' });
+  }
+  if (['refund.processed', 'refund.failed'].includes(req.body?.event)) {
+    try {
+      const pushRefund = await processPushAdRefundWebhook(req.body.event, req.body.data);
+      if (!pushRefund) await processBannerAdRefundWebhook(req.body.event, req.body.data);
+      return res.sendStatus(200);
+    } catch (error) {
+      console.error('Paystack advertisement refund webhook error:', error.message);
+      return res.status(500).json({ success: false, message: 'Advertisement refund update needs retry.' });
+    }
   }
   if (req.body?.event !== 'charge.success') return res.sendStatus(200);
 

@@ -15,12 +15,15 @@ import {
   getStoreProductBySlug,
   getStoreProducts,
   MAX_STORE_PRODUCT_SOURCE_CODE_SIZE,
+  MAX_STORE_PRODUCT_PREVIEW_VIDEO_SIZE,
   updateAdminStoreOrder,
   updateStoreProduct,
   uploadStoreProductImage,
+  uploadStoreProductPreviewVideo,
   uploadStoreProductDocument,
   uploadStoreProductSourceCode,
   uploadSellerDigitalAssetImage,
+  uploadSellerDigitalAssetPreviewVideo,
   uploadDigitalAssetSourceCode,
   uploadDigitalAssetSourceCodeForListing,
   reviewDigitalAsset,
@@ -58,6 +61,14 @@ import {
   uploadAdCreative,
 } from '../controller/adController.js';
 import {
+  createPushAdCheckout,
+  getPushAdPricing,
+  listAdminPushAds,
+  listMyPushAds,
+  reviewPushAd,
+  updatePushAdPricing,
+} from '../controller/pushAdController.js';
+import {
   getAdminCommunityPromotionPricing,
   listAdminCommunityPromotions,
   reviewAdminCommunityPromotion,
@@ -71,6 +82,9 @@ const storeRouter = express.Router();
 storeRouter.get('/ads/placements', listAdPlacements);
 storeRouter.get('/ads/current/:key', getCurrentAd);
 storeRouter.post('/ads/campaigns', authenticateUser, createAdCampaignCheckout);
+storeRouter.get('/ads/push-pricing', getPushAdPricing);
+storeRouter.post('/ads/push-campaigns', authenticateUser, createPushAdCheckout);
+storeRouter.get('/ads/my-push-campaigns', authenticateUser, listMyPushAds);
 storeRouter.get('/ads/my-campaigns', authenticateUser, listMyAdCampaigns);
 storeRouter.post('/ads/campaigns/:id/events', trackAdCampaignEvent);
 storeRouter.post('/ads/images', authenticateUser, fileUpload({
@@ -82,6 +96,10 @@ storeRouter.get('/admin/ads/placements', authenticateAdmin, requireAdminPermissi
 storeRouter.put('/admin/ads/placements/:key', authenticateAdmin, requireAdminPermission(['Banner Ads', 'E-Commerce']), updateAdminPlacement);
 storeRouter.get('/admin/ads/campaigns', authenticateAdmin, requireAdminPermission(['Banner Ads', 'E-Commerce']), listAdminCampaigns);
 storeRouter.patch('/admin/ads/campaigns/:id/review', authenticateAdmin, requireAdminPermission(['Banner Ads', 'E-Commerce']), reviewAdCampaign);
+storeRouter.get('/admin/ads/push-pricing', authenticateAdmin, requireAdminPermission(['Banner Ads', 'E-Commerce']), getPushAdPricing);
+storeRouter.put('/admin/ads/push-pricing', authenticateAdmin, requireAdminPermission(['Banner Ads', 'E-Commerce']), updatePushAdPricing);
+storeRouter.get('/admin/ads/push-campaigns', authenticateAdmin, requireAdminPermission(['Banner Ads', 'E-Commerce']), listAdminPushAds);
+storeRouter.patch('/admin/ads/push-campaigns/:id/review', authenticateAdmin, requireAdminPermission(['Banner Ads', 'E-Commerce']), reviewPushAd);
 storeRouter.get('/admin/community-promotions/pricing', authenticateAdmin, requireAdminPermission(['Marketplace Promotions', 'E-Commerce']), getAdminCommunityPromotionPricing);
 storeRouter.put('/admin/community-promotions/pricing', authenticateAdmin, requireAdminPermission(['Marketplace Promotions', 'E-Commerce']), updateAdminCommunityPromotionPricing);
 storeRouter.get('/admin/community-promotions', authenticateAdmin, requireAdminPermission(['Marketplace Promotions', 'E-Commerce']), listAdminCommunityPromotions);
@@ -120,6 +138,11 @@ storeRouter.post('/digital-assets/images', authenticateUser, fileUpload({
   limits: { fileSize: 8 * 1024 * 1024 },
   abortOnLimit: true,
 }), uploadSellerDigitalAssetImage);
+storeRouter.post('/digital-assets/videos', authenticateUser, fileUpload({
+  useTempFiles: true,
+  limits: { fileSize: MAX_STORE_PRODUCT_PREVIEW_VIDEO_SIZE },
+  abortOnLimit: true,
+}), uploadSellerDigitalAssetPreviewVideo);
 storeRouter.post('/digital-assets/source-code', authenticateUser, fileUpload({
   useTempFiles: true,
   limits: { fileSize: 100 * 1024 * 1024 },
@@ -151,6 +174,11 @@ storeRouter.post('/admin/products/images', authenticateAdmin, requireAdminPermis
   limits: { fileSize: 8 * 1024 * 1024 },
   abortOnLimit: true,
 }), uploadStoreProductImage);
+storeRouter.post('/admin/products/videos', authenticateAdmin, requireAdminPermission(['Store Products', 'E-Commerce']), fileUpload({
+  useTempFiles: true,
+  limits: { fileSize: MAX_STORE_PRODUCT_PREVIEW_VIDEO_SIZE },
+  abortOnLimit: true,
+}), uploadStoreProductPreviewVideo);
 storeRouter.post('/admin/products/documents', authenticateAdmin, requireAdminPermission(['Store Products', 'E-Commerce']), fileUpload({
   useTempFiles: true,
   limits: { fileSize: 20 * 1024 * 1024 },

@@ -1,9 +1,7 @@
 import mongoose from 'mongoose';
 import Admin from '../model/adminModel.js';
-import BillPayment from '../model/billPaymentModel.js';
 import CompanyExpense from '../model/companyExpenseModel.js';
-import StoreOrder from '../model/storeOrderModel.js';
-import { calculateCompanyProfit, getAdvertisingCompanyProfit } from '../utils/companyLedger.js';
+import CompanyLedger from '../model/companyLedgerModel.js';
 
 const expenseTypes = {
   staff_salary: { label: 'Staff salary', periodPattern: /^\d{4}-(0[1-9]|1[0-2])$/ },
@@ -14,32 +12,19 @@ const expenseTypes = {
 };
 
 const getFinancialSnapshot = async (session) => {
-  const storeAggregation = StoreOrder.aggregate([
-    { $match: { paymentStatus: 'paid', status: { $ne: 'cancelled' } } },
-    { $group: { _id: null, total: { $sum: '$subtotal' } } },
-  ]);
-  const billAggregation = BillPayment.aggregate([
-    { $match: { status: 'completed' } },
-    { $group: { _id: null, total: { $sum: '$amount' } } },
+  const profitAggregation = CompanyLedger.aggregate([
+    { $group: { _id: null, total: { $sum: '$profitAmount' } } },
   ]);
   const expenseAggregation = CompanyExpense.aggregate([
     { $match: { status: 'paid' } },
     { $group: { _id: null, total: { $sum: '$amountNgn' } } },
   ]);
   if (session) {
-    storeAggregation.session(session);
-    billAggregation.session(session);
+    profitAggregation.session(session);
     expenseAggregation.session(session);
   }
-  const [storeVolume, billVolume, expenseVolume, advertisingProfit] = await Promise.all([
-    storeAggregation,
-    billAggregation,
-    expenseAggregation,
-    getAdvertisingCompanyProfit(session),
-  ]);
-  const grossProfit = calculateCompanyProfit(storeVolume[0]?.total || 0, 'store_order')
-    + calculateCompanyProfit(billVolume[0]?.total || 0, 'bill_payment')
-    + advertisingProfit;
+  const [profitTotals, expenseVolume] = await Promise.all([profitAggregation, expenseAggregation]);
+  const grossProfit = Number(profitTotals[0]?.total || 0);
   const paidExpenses = Number(expenseVolume[0]?.total || 0);
   return { grossProfit, paidExpenses, netProfit: grossProfit - paidExpenses };
 };

@@ -17,6 +17,11 @@ const walletTransactionSchema = new mongoose.Schema({
   providerFee: { type: Number, default: 0, min: 0 },
 }, { timestamps: true });
 
+walletTransactionSchema.index(
+  { user: 1, referenceType: 1, referenceId: 1 },
+  { unique: true, partialFilterExpression: { referenceType: 'wallet_maintenance_fee' } },
+);
+
 const WalletTransaction = mongoose.model('WalletTransaction', walletTransactionSchema);
 
 export default WalletTransaction;

@@ -13,7 +13,7 @@ import SupportRequest from '../model/supportRequestModel.js';
 import User from '../model/userModel.js';
 import WalletTransaction from '../model/walletTransactionModel.js';
 import WithdrawalRequest from '../model/withdrawalRequestModel.js';
-import { calculateCompanyProfit, getAdvertisingCompanyProfit } from '../utils/companyLedger.js';
+import { COMPANY_PROFIT_RATES, reverseCompanyProfit } from '../utils/companyLedger.js';
 import { auditWalletLedger } from '../utils/auditWalletLedger.js';
 import { createPaginationMetadata, parsePagination } from '../utils/pagination.js';
 
@@ -21,7 +21,7 @@ const allowedPages = new Set([
   'Overview', 'Users', 'Treasury', 'Admin Wallet', 'Add Money', 'Withdrawals',
   'Trade History', 'Bill Payments', 'Virtual Numbers', 'E-Commerce', 'Store Products',
   'Digital Submissions', 'Shop Verification', 'Marketplace Promotions', 'Banner Ads', 'Gift Cards',
-  'Pending Gift Card Reviews', 'My Attendance', 'Staff', 'Profile', 'Settings',
+  'Pending Gift Card Reviews', 'Company Transactions', 'My Attendance', 'Staff', 'Profile', 'Settings',
 ]);
 const isValidAdminEmail = (email) => typeof email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 
@@ -651,7 +651,7 @@ export const getAdminWalletDashboard = async (req, res) => {
 
     const startOfToday = new Date();
     startOfToday.setHours(0, 0, 0, 0);
-    const [transactions, totalItems, balanceResult, todayResult, pendingPayoutResult, storeVolume, billVolume, expenseVolume, advertisingProfit] = await Promise.all([
+    const [transactions, totalItems, balanceResult, todayResult, pendingPayoutResult, companyProfitResult, expenseVolume] = await Promise.all([
       WalletTransaction.find(filter).populate('user', 'name email').sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
       WalletTransaction.countDocuments(filter),
       User.aggregate([{ $group: { _id: null, total: { $sum: '$walletBalance' } } }]),
@@ -663,27 +663,18 @@ export const getAdminWalletDashboard = async (req, res) => {
         { $match: { status: { $in: ['pending', 'approved'] } } },
         { $group: { _id: null, amount: { $sum: '$amount' }, count: { $sum: 1 } } },
       ]),
-      StoreOrder.aggregate([
-        { $match: { paymentStatus: 'paid', status: { $ne: 'cancelled' } } },
-        { $group: { _id: null, total: { $sum: '$subtotal' } } },
-      ]),
-      BillPayment.aggregate([
-        { $match: { status: 'completed' } },
-        { $group: { _id: null, total: { $sum: '$amount' } } },
+      CompanyLedger.aggregate([
+        { $group: { _id: null, total: { $sum: '$profitAmount' } } },
       ]),
       CompanyExpense.aggregate([
         { $match: { status: 'paid' } },
         { $group: { _id: null, total: { $sum: '$amountNgn' } } },
       ]),
-      getAdvertisingCompanyProfit(),
     ]);
 
     const totalsByType = Object.fromEntries(todayResult.map(({ _id, amount }) => [_id, amount]));
     const payoutTotals = pendingPayoutResult[0] || { amount: 0, count: 0 };
-    const grossCompanyProfit =
-      calculateCompanyProfit(storeVolume[0]?.total || 0, 'store_order') +
-      calculateCompanyProfit(billVolume[0]?.total || 0, 'bill_payment') +
-      advertisingProfit;
+    const grossCompanyProfit = Number(companyProfitResult[0]?.total || 0);
     const companyProfit = grossCompanyProfit - Number(expenseVolume[0]?.total || 0);
     const companyAccount = await Admin.findOneAndUpdate(
       { role: 'superadmin' },
@@ -854,6 +845,12 @@ export const reverseAdminWalletFunding = async (req, res) => {
         throw error;
       }
 
+      await reverseCompanyProfit({
+        referenceType: 'paystack_topup_fee',
+        referenceId: payment.reference,
+        basisAmount: 1,
+      }, session);
+
       await WalletTransaction.create([{
         user: user._id,
         type: 'debit',
@@ -928,6 +925,105 @@ export const getAdminTreasury = async (req, res) => {
   } catch (error) {
     console.error('Get admin treasury dashboard error:', error);
     return res.status(500).json({ success: false, message: 'Could not load treasury wallets and transaction history.' });
+  }
+};
+
+export const listAdminCompanyTransactions = async (req, res) => {
+  try {
+    const { page, limit, skip } = parsePagination(req.query, 20, 100);
+    const filter = {};
+    const month = String(req.query.month || '');
+    if (month && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+      return res.status(400).json({ success: false, message: 'Select a valid transaction month.' });
+    }
+    if (req.query.from && !Number.isFinite(new Date(req.query.from).getTime())) {
+      return res.status(400).json({ success: false, message: 'Enter a valid start date.' });
+    }
+    if (req.query.to && !Number.isFinite(new Date(req.query.to).getTime())) {
+      return res.status(400).json({ success: false, message: 'Enter a valid end date.' });
+    }
+    const dateFilter = getDateFilter(req.query);
+    if (dateFilter) filter.createdAt = dateFilter;
+
+    const source = String(req.query.source || '');
+    if (source && !Object.prototype.hasOwnProperty.call(COMPANY_PROFIT_RATES, source)) {
+      return res.status(400).json({ success: false, message: 'Select a valid company transaction source.' });
+    }
+    if (source) filter.referenceType = source;
+    const groupBy = ['day', 'week', 'month'].includes(req.query.groupBy) ? req.query.groupBy : 'month';
+
+    const search = String(req.query.search || '').trim().slice(0, 80);
+    if (search) {
+      const safeSearch = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const matchingUsers = await User.find({
+        $or: [
+          { name: { $regex: safeSearch, $options: 'i' } },
+          { email: { $regex: safeSearch, $options: 'i' } },
+        ],
+      }).select('_id').limit(1000).lean();
+      const searchConditions = [
+        { referenceId: { $regex: safeSearch, $options: 'i' } },
+        { description: { $regex: safeSearch, $options: 'i' } },
+        { user: { $in: matchingUsers.map(({ _id }) => _id) } },
+      ];
+      if (mongoose.Types.ObjectId.isValid(search)) searchConditions.push({ _id: search });
+      filter.$or = searchConditions;
+    }
+
+    const [transactions, totalItems, totals, sourceTotals, periods] = await Promise.all([
+      CompanyLedger.find(filter)
+        .populate('user', 'name email')
+        .select('referenceType referenceId basisAmount profitRate profitAmount grossAmount reversedAmount currency description user createdAt')
+        .sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
+      CompanyLedger.countDocuments(filter),
+      CompanyLedger.aggregate([
+        { $match: filter },
+        { $group: {
+          _id: null,
+          transactionCount: { $sum: 1 },
+          grossInflows: {
+            $sum: {
+              $cond: [
+                { $eq: ['$currency', 'NGN'] },
+                { $ifNull: ['$grossAmount', '$basisAmount'] },
+                0,
+              ],
+            },
+          },
+          companyProfit: { $sum: '$profitAmount' },
+        } },
+      ]),
+      CompanyLedger.aggregate([
+        { $match: filter },
+        { $group: { _id: '$referenceType', grossInflows: { $sum: { $cond: [{ $eq: ['$currency', 'NGN'] }, { $ifNull: ['$grossAmount', '$basisAmount'] }, 0] } }, companyProfit: { $sum: '$profitAmount' }, count: { $sum: 1 } } },
+      ]),
+      CompanyLedger.aggregate([
+        { $match: filter },
+        { $group: {
+          _id: { $dateTrunc: { date: '$createdAt', unit: groupBy, timezone: 'UTC', ...(groupBy === 'week' ? { startOfWeek: 'monday' } : {}) } },
+          transactionCount: { $sum: 1 },
+          grossInflows: { $sum: { $cond: [{ $eq: ['$currency', 'NGN'] }, { $ifNull: ['$grossAmount', '$basisAmount'] }, 0] } },
+          companyProfit: { $sum: '$profitAmount' },
+        } },
+        { $sort: { _id: -1 } },
+        { $limit: 1000 },
+      ]),
+    ]);
+
+    return res.json({
+      success: true,
+      data: {
+        transactions,
+        stats: totals[0] || { transactionCount: 0, grossInflows: 0, companyProfit: 0 },
+        sources: sourceTotals,
+        periods: periods.map(({ _id, ...period }) => ({ startAt: _id, ...period })),
+        groupBy,
+      },
+      pagination: createPaginationMetadata(totalItems, page, limit),
+    });
+  } catch (error) {
+    console.error('List admin company transactions error:', error);
+    return res.status(500).json({ success: false, message: 'Could not load company transaction history.' });
   }
 };
 

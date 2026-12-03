@@ -9,7 +9,11 @@ export const COMPANY_PROFIT_RATES = {
   store_order: 0.05,
   seller_digital_sale: 0.30,
   banner_ad: 1,
+  push_notification_ad: 1,
   community_promotion: 1,
+  gift_card_trade: 60,
+  paystack_topup_fee: 50,
+  wallet_maintenance_fee: 100,
 };
 
 export const calculateCompanyProfit = (amount, referenceType) => {
@@ -20,7 +24,7 @@ export const calculateCompanyProfit = (amount, referenceType) => {
 
 export const getAdvertisingCompanyProfit = async (session) => {
   const payments = Payment.aggregate([
-    { $match: { status: 'completed', purpose: { $in: ['banner_ad', 'community_promotion'] } } },
+    { $match: { status: 'completed', purpose: { $in: ['banner_ad', 'push_notification_ad', 'community_promotion'] } } },
     { $group: { _id: null, total: { $sum: '$amount' } } },
   ]);
   const refunds = WalletTransaction.aggregate([
@@ -49,10 +53,24 @@ export const recordCompanyProfit = async (profitRecord, session) => {
     }
   }
 
-  const { referenceType, referenceId, basisAmount } = profitRecord;
+  const {
+    referenceType,
+    referenceId,
+    basisAmount,
+    currency = 'NGN',
+    grossAmount: suppliedGrossAmount,
+    description = '',
+    user,
+  } = profitRecord;
   const amount = Number(basisAmount);
   if (!Number.isFinite(amount) || amount <= 0) {
     throw new Error('Company profit basis must be a positive finite amount.');
+  }
+  const grossAmount = suppliedGrossAmount === undefined
+    ? (currency === 'NGN' ? amount : 0)
+    : Number(suppliedGrossAmount);
+  if (!Number.isFinite(grossAmount) || grossAmount < 0) {
+    throw new Error('Company gross amount must be a non-negative finite amount.');
   }
 
   const profitRate = COMPANY_PROFIT_RATES[referenceType];
@@ -64,11 +82,21 @@ export const recordCompanyProfit = async (profitRecord, session) => {
   }
   const profitAmount = calculateCompanyProfit(amount - reversedAmount, referenceType);
   if (existing) {
-    if (existing.profitRate !== profitRate || existing.basisAmount !== amount) {
+    const changed = existing.profitRate !== profitRate
+      || existing.basisAmount !== amount
+      || existing.currency !== currency
+      || existing.grossAmount !== grossAmount
+      || (description && existing.description !== description)
+      || (user && String(existing.user || '') !== String(user));
+    if (changed) {
       const difference = profitAmount - Number(existing.profitAmount || 0);
       existing.basisAmount = amount;
       existing.profitRate = profitRate;
       existing.profitAmount = profitAmount;
+      existing.currency = currency;
+      existing.grossAmount = grossAmount;
+      if (description) existing.description = description;
+      if (user) existing.user = user;
       await existing.save({ session });
       if (difference) {
         await Admin.updateOne(
@@ -88,6 +116,10 @@ export const recordCompanyProfit = async (profitRecord, session) => {
     profitRate,
     profitAmount,
     reversedAmount: 0,
+    currency,
+    grossAmount,
+    description,
+    user: user || null,
   }], { session });
 
   const admin = await Admin.findOneAndUpdate(
@@ -131,8 +163,16 @@ export const reverseCompanyProfit = async (profitRecord, session) => {
   const nextReversedAmount = reversedAmount + refundAmount;
   const nextProfit = calculateCompanyProfit(Number(entry.basisAmount) - nextReversedAmount, referenceType);
   const profitDifference = nextProfit - previousProfit;
+  const previousGrossAmount = entry.grossAmount === undefined
+    ? (entry.currency === 'NGN' ? Number(entry.basisAmount) - reversedAmount : 0)
+    : Number(entry.grossAmount);
+  const previousRemainingBasis = Number(entry.basisAmount) - reversedAmount;
+  const remainingBasisRatio = previousRemainingBasis > 0
+    ? (Number(entry.basisAmount) - nextReversedAmount) / previousRemainingBasis
+    : 0;
   entry.reversedAmount = nextReversedAmount;
   entry.profitAmount = nextProfit;
+  entry.grossAmount = Math.round(previousGrossAmount * remainingBasisRatio * 100) / 100;
   await entry.save({ session });
 
   if (profitDifference) {

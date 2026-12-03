@@ -217,6 +217,67 @@ export const uploadStoreProductImage = async (req, res) => {
   }
 };
 
+export const MAX_STORE_PRODUCT_PREVIEW_VIDEO_SIZE = 100 * 1024 * 1024;
+const uploadedStoreProductPreviewVideoTypes = {
+  'video/mp4': '.mp4',
+  'video/webm': '.webm',
+  'video/quicktime': '.mov',
+};
+
+const isUploadedStoreProductPreviewVideoUrl = (value) => {
+  if (!isSecureDigitalAssetUrl(value)) return false;
+  const url = new URL(value.trim());
+  return url.hostname === 'res.cloudinary.com' && /^\/[^/]+\/video\/upload\//.test(url.pathname);
+};
+
+const uploadDigitalAssetPreviewVideo = async (req, res, folder) => {
+  const video = req.files?.video;
+  if (!video || Array.isArray(video)) {
+    return res.status(400).json({ success: false, message: 'Choose one app or website demo video to upload.' });
+  }
+  const expectedExtension = uploadedStoreProductPreviewVideoTypes[video.mimetype];
+  if (!expectedExtension || !String(video.name || '').toLowerCase().endsWith(expectedExtension)) {
+    return res.status(400).json({ success: false, message: 'Upload an MP4, WebM, or MOV demo video.' });
+  }
+  if (video.size > MAX_STORE_PRODUCT_PREVIEW_VIDEO_SIZE) {
+    return res.status(413).json({ success: false, message: 'Demo videos must be 100 MB or smaller.' });
+  }
+
+  try {
+    const source = video.tempFilePath || `data:${video.mimetype};base64,${video.data.toString('base64')}`;
+    const options = {
+      folder,
+      public_id: randomUUID(),
+      resource_type: 'video',
+      use_filename: false,
+      unique_filename: false,
+    };
+    const uploaded = video.size > 20 * 1024 * 1024
+      ? await cloudinary.uploader.upload_large(source, { ...options, chunk_size: 20 * 1024 * 1024 })
+      : await cloudinary.uploader.upload(source, options);
+    const previewVideoUrl = cloudinary.url(uploaded.public_id, {
+      resource_type: 'video',
+      format: 'mp4',
+      secure: true,
+    });
+    if (!isUploadedStoreProductPreviewVideoUrl(previewVideoUrl)) {
+      throw new Error('Cloudinary returned an invalid preview-video URL.');
+    }
+    return res.status(201).json({ success: true, data: { url: previewVideoUrl } });
+  } catch (error) {
+    console.error('Store product preview video upload error:', error);
+    return res.status(502).json({ success: false, message: 'Could not upload this demo video. Please try again.' });
+  }
+};
+
+export const uploadStoreProductPreviewVideo = (req, res) => (
+  uploadDigitalAssetPreviewVideo(req, res, 'cardzip/store-product-previews')
+);
+
+export const uploadSellerDigitalAssetPreviewVideo = (req, res) => (
+  uploadDigitalAssetPreviewVideo(req, res, 'cardzip/seller-digital-asset-previews')
+);
+
 const isSecureDigitalAssetUrl = (value) => {
   if (typeof value !== 'string') return false;
   try {
@@ -355,6 +416,7 @@ const sanitizePublicDigitalAsset = (product) => {
     publicProduct.image = '';
     publicProduct.images = [];
     publicProduct.screenshots = [];
+    if (publicProduct.sellerListingStatus !== 'approved') delete publicProduct.previewVideoUrl;
     publicProduct.sellerContact = '';
     delete publicProduct.owner;
     delete publicProduct.sellerListingStatus;
@@ -396,7 +458,7 @@ export const createSellerDigitalAsset = async (req, res) => {
   const {
     name, productType, category, description, price, usePrice, templatePrice, websiteUrl, apkUrl, iosAppUrl,
     sellerContact, screenshots, sourceCodeUrl, sourceCodeCloudinaryUrl, templateSourceCodeUrl,
-    templateSourceCodeCloudinaryUrl, documents, templateSourceCodeParts,
+    templateSourceCodeCloudinaryUrl, documents, templateSourceCodeParts, previewVideoUrl,
   } = req.body || {};
   const normalizedName = typeof name === 'string' ? name.trim() : '';
   const normalizedType = DIGITAL_ASSET_TYPES.includes(productType) ? productType : '';
@@ -410,6 +472,9 @@ export const createSellerDigitalAsset = async (req, res) => {
     : [];
   const normalizedDocuments = normalizeStoreProductDocuments(documents ?? []);
   const normalizedTemplateSourceCodeParts = normalizeStoreProductDocuments(templateSourceCodeParts ?? []);
+  const normalizedPreviewVideoUrl = previewVideoUrl === undefined
+    ? ''
+    : typeof previewVideoUrl === 'string' ? previewVideoUrl.trim() : null;
   const invalidTemplateSourceCodePart = normalizedTemplateSourceCodeParts.value?.some((part) => (
     !/\.zip$/i.test(part.name)
     || !isUploadedStoreProductSourceCodeUrl(part.url)
@@ -421,6 +486,10 @@ export const createSellerDigitalAsset = async (req, res) => {
   }
   if (!normalizedType) {
     return res.status(400).json({ success: false, message: 'Choose a website, Android app, iOS app, full-stack, or admin listing.' });
+  }
+  if (normalizedPreviewVideoUrl === null
+    || (normalizedPreviewVideoUrl && !isUploadedStoreProductPreviewVideoUrl(normalizedPreviewVideoUrl))) {
+    return res.status(400).json({ success: false, message: 'Upload a valid Cloudinary app or website demo video or leave it blank.' });
   }
   if (![normalizedUsePrice, normalizedTemplatePrice].every((value) => Number.isSafeInteger(value) && value >= 0 && value <= 5000000)
     || (normalizedUsePrice > 0 && normalizedUsePrice < 100)
@@ -500,6 +569,7 @@ export const createSellerDigitalAsset = async (req, res) => {
       documents: normalizedDocuments.value,
       templateDocuments: [],
       screenshots: normalizedScreenshots,
+      previewVideoUrl: normalizedPreviewVideoUrl,
       image: normalizedScreenshots[0],
       images: [],
       stock: 1,
@@ -928,35 +998,36 @@ export const getStoreProducts = async (req, res) => {
         ));
       orderedProducts = [...newestProducts, ...shuffledProducts];
     }
-    if (sort === 'featured') {
-      const productScores = new Map(preferences.products.map(({ value, score }) => [value, score]));
-      const categoryScores = new Map(preferences.categories.map(({ value, score }) => [value.toLowerCase(), score]));
-      const getPersonalizedScore = (product) => {
-        let score = (productScores.get(String(product._id)) || 0) * 10;
-        score += categoryScores.get(String(product.category || '').toLowerCase()) || 0;
-        const searchableText = [
-          product.name,
-          product.category,
-          product.description,
-          ...(Array.isArray(product.tags) ? product.tags : []),
-        ].join(' ').toLowerCase();
-        for (const searchPreference of preferences.searches) {
-          if (searchableText.includes(searchPreference.value.toLowerCase())) {
-            score += searchPreference.score * 2;
-          }
+    const productScores = new Map(preferences.products.map(({ value, score }) => [value, score]));
+    const categoryScores = new Map(preferences.categories.map(({ value, score }) => [value.toLowerCase(), score]));
+    const getPersonalizedScore = (product) => {
+      let score = (productScores.get(String(product._id)) || 0) * 10;
+      score += categoryScores.get(String(product.category || '').toLowerCase()) || 0;
+      const searchableText = [
+        product.name,
+        product.category,
+        product.description,
+        ...(Array.isArray(product.tags) ? product.tags : []),
+      ].join(' ').toLowerCase();
+      for (const searchPreference of preferences.searches) {
+        if (searchableText.includes(searchPreference.value.toLowerCase())) {
+          score += searchPreference.score * 2;
         }
-        return score;
-      };
-      const isPromotedDigitalAsset = (product) => (
-        DIGITAL_ASSET_TYPES.includes(product.productType)
-        && product.promotionExpiresAt
-        && new Date(product.promotionExpiresAt) > new Date()
-      );
-      orderedProducts.sort((a, b) => (
-        Number(isPromotedDigitalAsset(b)) - Number(isPromotedDigitalAsset(a))
-        || getPersonalizedScore(b) - getPersonalizedScore(a)
-      ));
+      }
+      return score;
+    };
+    const isPromotedDigitalAsset = (product) => (
+      DIGITAL_ASSET_TYPES.includes(product.productType)
+      && product.promotionExpiresAt
+      && new Date(product.promotionExpiresAt) > new Date()
+    );
+    if (sort === 'featured') {
+      orderedProducts.sort((a, b) => getPersonalizedScore(b) - getPersonalizedScore(a));
     }
+    const promotedProducts = orderedProducts.filter(isPromotedDigitalAsset);
+    const regularProducts = orderedProducts.filter((product) => !isPromotedDigitalAsset(product));
+    promotedProducts.sort((a, b) => getPersonalizedScore(b) - getPersonalizedScore(a));
+    orderedProducts = [...promotedProducts, ...regularProducts];
     const products = orderedProducts.slice(skip, skip + limit).map(sanitizePublicDigitalAsset);
     return res.json({
       success: true,
@@ -1003,7 +1074,7 @@ export const createStoreProduct = async (req, res) => {
     name, productType, category, description, expectedDelivery, keyHighlights, specifications, packagingDetails,
     price, compareAtPrice, discountPercent, websiteUrl, apkUrl, iosAppUrl, usageInstructions, usePrice, templatePrice,
     sourceCodeUrl, sourceCodeCloudinaryUrl, templateSourceCodeUrl, templateSourceCodeCloudinaryUrl,
-    documents, templateDocuments, templateSourceCodeParts, condition, isSold, image, images, colors, stock, tags, isActive,
+    documents, templateDocuments, templateSourceCodeParts, condition, isSold, image, images, previewVideoUrl, colors, stock, tags, isActive,
   } = req.body;
   const normalizedType = STORE_PRODUCT_TYPES.includes(productType) ? productType : 'product';
   const normalizedName = typeof name === 'string' ? name.trim() : '';
@@ -1022,6 +1093,11 @@ export const createStoreProduct = async (req, res) => {
   const normalizedDocuments = normalizeStoreProductDocuments(documents ?? []);
   const normalizedTemplateDocuments = normalizeStoreProductDocuments(templateDocuments ?? []);
   const normalizedTemplateSourceCodeParts = normalizeStoreProductDocuments(templateSourceCodeParts ?? []);
+  const normalizedPreviewVideoUrl = previewVideoUrl === undefined ? '' : typeof previewVideoUrl === 'string' ? previewVideoUrl.trim() : null;
+  if (normalizedPreviewVideoUrl === null
+    || (normalizedType !== 'product' && normalizedPreviewVideoUrl && !isUploadedStoreProductPreviewVideoUrl(normalizedPreviewVideoUrl))) {
+    return res.status(400).json({ success: false, message: 'Upload a valid Cloudinary app or website demo video or leave it blank.' });
+  }
   if (normalizedHighlights.error) {
     return res.status(400).json({ success: false, message: normalizedHighlights.error });
   }
@@ -1150,6 +1226,7 @@ export const createStoreProduct = async (req, res) => {
       isSold: isSold === true,
       image: normalizedImages.image,
       images: normalizedImages.images,
+      previewVideoUrl: normalizedType === 'product' ? '' : normalizedPreviewVideoUrl,
       colors: normalizedColors.value,
       stock: parsedStock,
       isActive: isActive !== false,
@@ -1217,7 +1294,7 @@ export const updateStoreProduct = async (req, res) => {
     name, productType, category, description, expectedDelivery, keyHighlights, specifications, packagingDetails,
     price, compareAtPrice, discountPercent, websiteUrl, apkUrl, iosAppUrl, usageInstructions, usePrice, templatePrice,
     sourceCodeUrl, sourceCodeCloudinaryUrl, templateSourceCodeUrl, templateSourceCodeCloudinaryUrl,
-    documents, templateDocuments, templateSourceCodeParts, condition, isSold, image, images, colors, stock, tags, isActive,
+    documents, templateDocuments, templateSourceCodeParts, condition, isSold, image, images, previewVideoUrl, colors, stock, tags, isActive,
   } = req.body;
   if (productType !== undefined) {
     if (!STORE_PRODUCT_TYPES.includes(productType)) {
@@ -1226,9 +1303,21 @@ export const updateStoreProduct = async (req, res) => {
     updates.productType = productType;
   }
   const existingProduct = await StoreProduct.findById(req.params.id)
-    .select('productType price usePrice templatePrice websiteUrl apkUrl iosAppUrl usageInstructions sourceCodeUrl sourceCodeCloudinaryUrl templateSourceCodeUrl templateSourceCodeCloudinaryUrl');
+    .select('productType price usePrice templatePrice websiteUrl apkUrl iosAppUrl usageInstructions sourceCodeUrl sourceCodeCloudinaryUrl templateSourceCodeUrl templateSourceCodeCloudinaryUrl previewVideoUrl');
   if (!existingProduct) return res.status(404).json({ success: false, message: 'Product not found.' });
   const digitalType = productType ?? existingProduct.productType ?? 'product';
+  if (previewVideoUrl !== undefined) {
+    if (typeof previewVideoUrl !== 'string') {
+      return res.status(400).json({ success: false, message: 'Demo video URL must be text.' });
+    }
+    const normalizedPreviewVideoUrl = previewVideoUrl.trim();
+    if (digitalType !== 'product' && normalizedPreviewVideoUrl && !isUploadedStoreProductPreviewVideoUrl(normalizedPreviewVideoUrl)) {
+      return res.status(400).json({ success: false, message: 'Upload a valid Cloudinary app or website demo video or leave it blank.' });
+    }
+    updates.previewVideoUrl = digitalType === 'product' ? '' : normalizedPreviewVideoUrl;
+  } else if (digitalType === 'product') {
+    updates.previewVideoUrl = '';
+  }
   if (digitalType === 'product' && existingProduct.productType !== 'product' && price === undefined) {
     return res.status(400).json({ success: false, message: 'Enter a selling price when changing a digital listing to a physical product.' });
   }
@@ -1689,6 +1778,7 @@ export const createStoreOrder = async (req, res) => {
         referenceType: 'store_order',
         referenceId: order.orderNumber,
         basisAmount: order.subtotal,
+        user: user._id,
       }, session);
     });
     return res.status(201).json({ success: true, data: order });

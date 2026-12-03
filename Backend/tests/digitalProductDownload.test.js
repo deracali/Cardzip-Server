@@ -8,10 +8,14 @@ import StoreProduct from '../model/storeProductModel.js';
 import User from '../model/userModel.js';
 import { downloadPurchasedDigitalProductFile, initializePaystackPayment } from '../controller/paymentController.js';
 import {
+  createStoreProduct,
   createSellerDigitalAsset,
   uploadDigitalAssetSourceCode,
+  uploadSellerDigitalAssetPreviewVideo,
   uploadStoreProductDocument,
+  uploadStoreProductPreviewVideo,
   uploadStoreProductSourceCode,
+  MAX_STORE_PRODUCT_PREVIEW_VIDEO_SIZE,
 } from '../controller/storeController.js';
 import { uploadProductFileToR2 } from '../utils/r2Storage.js';
 
@@ -303,6 +307,103 @@ test('uploads product files to Cloudinary first and mirrors them to R2', async (
   assert.deepEqual(uploadOrder, ['cloudinary', 'r2', 'cloudinary', 'r2']);
 });
 
+test('uploads admin digital-product demo videos as browser-compatible MP4 previews', async () => {
+  cloudinary.config({ cloud_name: 'test', api_key: 'test-api-key', api_secret: 'test-api-secret' });
+  cloudinary.uploader.upload = async (_source, options) => {
+    assert.equal(options.resource_type, 'video');
+    return { public_id: `${options.folder}/${options.public_id}` };
+  };
+  const response = new CapturedResponse();
+  await uploadStoreProductPreviewVideo({
+    files: {
+      video: {
+        name: 'demo.mov',
+        mimetype: 'video/quicktime',
+        size: 3,
+        data: Buffer.from('MOV'),
+      },
+    },
+  }, response);
+
+  assert.equal(response.statusCode, 201);
+  assert.match(response.payload.data.url, /^https:\/\/res\.cloudinary\.com\/test\/video\/upload\/.+\.mp4(?:\?.*)?$/i);
+
+  const sellerResponse = new CapturedResponse();
+  await uploadSellerDigitalAssetPreviewVideo({
+    files: {
+      video: {
+        name: 'seller-demo.mp4',
+        mimetype: 'video/mp4',
+        size: 3,
+        data: Buffer.from('MP4'),
+      },
+    },
+  }, sellerResponse);
+  assert.equal(sellerResponse.statusCode, 201);
+  assert.match(sellerResponse.payload.data.url, /\/seller-digital-asset-previews\//);
+});
+
+test('rejects invalid and oversized admin digital-product demo videos', async () => {
+  let uploadCalled = false;
+  cloudinary.uploader.upload = async () => {
+    uploadCalled = true;
+    return {};
+  };
+  const invoke = async (video) => {
+    const response = new CapturedResponse();
+    await uploadStoreProductPreviewVideo({ files: { video } }, response);
+    return response;
+  };
+  const invalidType = await invoke({
+    name: 'demo.mp4',
+    mimetype: 'application/octet-stream',
+    size: 3,
+    data: Buffer.from('bad'),
+  });
+  const oversized = await invoke({
+    name: 'demo.mp4',
+    mimetype: 'video/mp4',
+    size: MAX_STORE_PRODUCT_PREVIEW_VIDEO_SIZE + 1,
+    data: Buffer.from('large'),
+  });
+
+  assert.equal(invalidType.statusCode, 400);
+  assert.equal(oversized.statusCode, 413);
+  assert.equal(uploadCalled, false);
+});
+
+test('persists uploaded preview videos on admin digital products only', async () => {
+  const previewVideoUrl = 'https://res.cloudinary.com/test/video/upload/f_mp4/demo.mp4';
+  let createdProduct;
+  StoreProduct.exists = async () => false;
+  StoreProduct.create = async (product) => {
+    createdProduct = product;
+    return product;
+  };
+  const body = {
+    name: 'Demo website',
+    productType: 'website',
+    websiteUrl: 'https://demo.example',
+    usageInstructions: 'Open the website to explore the demo.',
+    usePrice: 500,
+    templatePrice: 0,
+    stock: 0,
+    previewVideoUrl,
+  };
+  const response = new CapturedResponse();
+  await createStoreProduct({ body }, response);
+
+  assert.equal(response.statusCode, 201);
+  assert.equal(createdProduct.previewVideoUrl, previewVideoUrl);
+
+  const invalidResponse = new CapturedResponse();
+  await createStoreProduct({
+    body: { ...body, name: 'Invalid preview', previewVideoUrl: 'https://example.com/demo.mp4' },
+  }, invalidResponse);
+  assert.equal(invalidResponse.statusCode, 400);
+  assert.equal(createdProduct.name, 'Demo website');
+});
+
 test('uploads full-template ZIPs over 100 MB to Cloudinary in chunks', async () => {
   process.env.R2_ACCOUNT_ID = 'test-account';
   process.env.R2_ACCESS_KEY_ID = 'test-access-key';
@@ -401,6 +502,7 @@ test('creates full-stack seller listings with separate rental/template ZIPs and 
         cloudinaryUrl: 'https://res.cloudinary.com/test/raw/upload/v1/buyer-guide.pdf',
         mimeType: 'application/pdf',
       }],
+      previewVideoUrl: 'https://res.cloudinary.com/test/video/upload/f_mp4/seller-demo.mp4',
       screenshots: Array.from({ length: 10 }, (_, index) => `https://example.com/screenshot-${index}.jpg`),
     },
   }, response);
@@ -412,7 +514,22 @@ test('creates full-stack seller listings with separate rental/template ZIPs and 
   assert.equal(response.payload.data.price, 300);
   assert.equal(response.payload.data.sourceCodeUrl, 'r2://cardzip/product-files/123e4567-e89b-12d3-a456-426614174000.zip');
   assert.equal(response.payload.data.templateSourceCodeParts[0].name, 'template-part.zip');
+  assert.equal(response.payload.data.previewVideoUrl, 'https://res.cloudinary.com/test/video/upload/f_mp4/seller-demo.mp4');
   assert.deepEqual(response.payload.data.templateDocuments, []);
+});
+
+test('rejects seller digital-asset videos hosted outside the approved uploader', async () => {
+  const response = new CapturedResponse();
+  await createSellerDigitalAsset({
+    body: {
+      name: 'Untrusted preview',
+      productType: 'website',
+      previewVideoUrl: 'https://example.com/demo.mp4',
+    },
+  }, response);
+
+  assert.equal(response.statusCode, 400);
+  assert.match(response.payload.message, /Cloudinary/);
 });
 
 test('uploads seller source archives through Cloudinary-first storage', async () => {

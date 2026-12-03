@@ -19,6 +19,7 @@ const userSchema = new mongoose.Schema({
   referrer: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   walletBalance: { type: Number, default: 0 },
   walletCurrency: { type: String, default: 'NGN' },
+  lastWalletMaintenanceMonth: { type: String, default: '' },
   pushTokens: {
     type: [String],
     default: [],

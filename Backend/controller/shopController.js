@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import mongoose from 'mongoose';
 import Shop from '../model/shopModel.js';
 import ShopProduct from '../model/shopProductModel.js';
+import StoreProduct from '../model/storeProductModel.js';
 import ShopAppointment from '../model/shopAppointmentModel.js';
 import User from '../model/userModel.js';
 import UserNotification from '../model/userNotificationModel.js';
@@ -115,6 +116,37 @@ const normalizeProductInput = (body) => {
   return { value: { name, description, category, price, stock, condition, images, imageUrl: images[0] || '' } };
 };
 
+const parseShopProductPreferences = (rawPreferences) => {
+  if (rawPreferences === undefined) return { products: [], categories: [], searches: [] };
+  if (typeof rawPreferences !== 'string' || rawPreferences.length > 5000) {
+    throw new Error('Product preferences are invalid.');
+  }
+  let preferences;
+  try {
+    preferences = JSON.parse(rawPreferences);
+  } catch {
+    throw new Error('Product preferences are invalid.');
+  }
+  if (!preferences || typeof preferences !== 'object' || Array.isArray(preferences)) {
+    throw new Error('Product preferences are invalid.');
+  }
+  const normalizeEntries = (entries, key, maxEntries, maxLength) => (
+    Array.isArray(entries)
+      ? entries.slice(0, maxEntries).flatMap((entry) => {
+        const value = typeof entry?.[key] === 'string' ? entry[key].trim().slice(0, maxLength) : '';
+        const score = Number(entry?.score);
+        if (!value || !Number.isFinite(score) || score <= 0) return [];
+        return [{ value, score: Math.min(score, 100) }];
+      })
+      : []
+  );
+  return {
+    products: normalizeEntries(preferences.products, 'id', 30, 80),
+    categories: normalizeEntries(preferences.categories, 'name', 20, 80),
+    searches: normalizeEntries(preferences.searches, 'term', 10, 100),
+  };
+};
+
 export const listShops = async (req, res) => {
   try {
     const { page, limit, skip } = parsePagination(req.query, 12, 50);
@@ -148,14 +180,97 @@ export const getShopBySlug = async (req, res) => {
 
 export const listShopProducts = async (req, res) => {
   try {
-    const shop = await Shop.findOne({ slug: req.params.slug, status: 'approved', moderationStatus: { $ne: 'suspended' } }).select('_id').lean();
+    const shop = await Shop.findOne({ slug: req.params.slug, status: 'approved', shopType: 'store', moderationStatus: { $ne: 'suspended' } }).select('_id owner').lean();
     if (!shop) return res.status(404).json({ success: false, message: 'Shop is unavailable or could not be found.' });
+    let preferences;
+    try {
+      preferences = parseShopProductPreferences(req.query.preferences);
+    } catch (error) {
+      return res.status(400).json({ success: false, message: error.message });
+    }
     const { page, limit, skip } = parsePagination(req.query, 12, 50);
-    const filter = { shop: shop._id, isActive: true, moderationStatus: { $ne: 'suspended' }, stock: { $gt: 0 } };
-    const [products, totalItems] = await Promise.all([
-      ShopProduct.find(filter).select('-shop -__v -moderationStatus -moderationReason').sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
-      ShopProduct.countDocuments(filter),
+    const shopProductFilter = { shop: shop._id, isActive: true, moderationStatus: { $ne: 'suspended' }, stock: { $gt: 0 } };
+    const digitalAssetFilter = {
+      owner: shop.owner,
+      productType: { $in: ['website', 'app', 'ios_app', 'full_stack', 'admin'] },
+      isActive: true,
+      moderationStatus: { $ne: 'suspended' },
+      isSold: false,
+      sellerListingStatus: 'approved',
+    };
+    const now = new Date();
+    const promotedDigitalAssetFilter = { ...digitalAssetFilter, promotionExpiresAt: { $gt: now } };
+    const regularDigitalAssetFilter = {
+      ...digitalAssetFilter,
+      $or: [
+        { promotionExpiresAt: null },
+        { promotionExpiresAt: { $lte: now } },
+        { promotionExpiresAt: { $exists: false } },
+      ],
+    };
+    const candidatesPerType = skip + limit;
+    const [shopProducts, totalShopProducts, regularDigitalAssets, promotedDigitalAssets, totalDigitalAssets] = await Promise.all([
+      ShopProduct.find(shopProductFilter)
+        .select('-shop -__v -moderationStatus -moderationReason')
+        .sort({ createdAt: -1 })
+        .limit(candidatesPerType)
+        .lean(),
+      ShopProduct.countDocuments(shopProductFilter),
+      StoreProduct.find(regularDigitalAssetFilter)
+        .select('_id name slug productType category description price usePrice templatePrice image createdAt')
+        .sort({ createdAt: -1 })
+        .limit(candidatesPerType)
+        .lean(),
+      StoreProduct.find(promotedDigitalAssetFilter)
+        .select('_id name slug productType category description price usePrice templatePrice image createdAt promotionExpiresAt')
+        .sort({ promotionExpiresAt: -1, createdAt: -1 })
+        .limit(1000)
+        .lean(),
+      StoreProduct.countDocuments(digitalAssetFilter),
     ]);
+    const toShopDigitalAsset = (asset) => {
+      const usePrice = Number(asset.usePrice || 0);
+      const templatePrice = Number(asset.templatePrice || 0);
+      return {
+        _id: asset._id,
+        name: asset.name,
+        slug: asset.slug,
+        category: asset.category,
+        description: asset.description,
+        price: usePrice || templatePrice || Number(asset.price || 0),
+        usePrice,
+        templatePrice,
+        imageUrl: asset.image || '',
+        images: asset.image ? [asset.image] : [],
+        productType: asset.productType,
+        createdAt: asset.createdAt,
+        isDigitalAsset: true,
+        isPromoted: Boolean(asset.promotionExpiresAt && asset.promotionExpiresAt > now),
+      };
+    };
+    const productScores = new Map(preferences.products.map(({ value, score }) => [value, score]));
+    const categoryScores = new Map(preferences.categories.map(({ value, score }) => [value.toLowerCase(), score]));
+    const getPersonalizedScore = (product) => {
+      let score = (productScores.get(String(product._id)) || 0) * 10;
+      score += categoryScores.get(String(product.category || '').toLowerCase()) || 0;
+      const searchableText = `${product.name} ${product.category} ${product.description}`.toLowerCase();
+      for (const searchPreference of preferences.searches) {
+        if (searchableText.includes(searchPreference.value.toLowerCase())) score += searchPreference.score * 2;
+      }
+      return score;
+    };
+    const products = [
+      ...shopProducts,
+      ...regularDigitalAssets.map(toShopDigitalAsset),
+      ...promotedDigitalAssets.map(toShopDigitalAsset),
+    ]
+      .sort((a, b) => (
+        Number(Boolean(b.isPromoted)) - Number(Boolean(a.isPromoted))
+        || getPersonalizedScore(b) - getPersonalizedScore(a)
+        || new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+      ))
+      .slice(skip, skip + limit);
+    const totalItems = totalShopProducts + totalDigitalAssets;
     return res.json({
       success: true,
       data: products,

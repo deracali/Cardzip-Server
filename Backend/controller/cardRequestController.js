@@ -5,6 +5,7 @@ import dotenv from 'dotenv';
 import { readFile } from 'node:fs/promises';
 import GiftCard from "../model/cardRequestModel.js";
 import GiftCardCatalog from '../model/giftcardModel.js';
+import { calculateGiftCardPayoutRate } from '../utils/giftCardPricing.js';
 import User from '../model/userModel.js';
 import WalletTransaction from '../model/walletTransactionModel.js';
 import AdminTask from '../model/adminTaskModel.js';
@@ -15,6 +16,7 @@ import { createPaginationMetadata, parsePagination } from '../utils/pagination.j
 import { notifyGiftCardOnWhatsApp } from './whatsAppService.js';
 import { isAuthorizedTelegramService } from '../utils/telegramServiceAuth.js';
 import { emitGiftCardTradeChange } from '../utils/giftCardRealtime.js';
+import { recordCompanyProfit } from '../utils/companyLedger.js';
 
 
 // Cloudinary Configuration
@@ -132,9 +134,13 @@ export const createGiftCard = async (req, res) => {
       if (!selectedRate || String(selectedRate.currency || '').toUpperCase() !== normalizedCurrency || !Number.isFinite(selectedRate.rate) || selectedRate.rate <= 0) {
         return res.status(400).json({ success: false, message: 'The selected gift card has no valid payout rate for this region and currency.' });
       }
+      const payoutRate = calculateGiftCardPayoutRate(selectedRate.rate);
+      if (payoutRate <= 0) {
+        return res.status(400).json({ success: false, message: 'The selected gift card has no valid payout rate after the rate adjustment.' });
+      }
       normalizedRegion = selectedRate.country;
-      parsedExchangeRate = selectedRate.rate;
-      parsedNgnAmount = Math.round(parsedAmount * selectedRate.rate * 100) / 100;
+      parsedExchangeRate = payoutRate;
+      parsedNgnAmount = Math.round(parsedAmount * payoutRate * 100) / 100;
       selectedCatalogCardId = catalogCard._id;
       cardLogo = catalogCard.logo || '';
       tradeType = `${catalogCard.name} · ${normalizedRegion}${cardType ? ` · ${String(cardType).trim()}` : ''}`;
@@ -516,6 +522,17 @@ export const updateGiftCard = async (req, res) => {
       trade.statusUpdatedAt = new Date();
       if (companyFeedback !== undefined) trade.companyFeedback = String(companyFeedback).trim().slice(0, 500);
       await trade.save({ session });
+      if (status === 'successful') {
+        await recordCompanyProfit({
+          referenceType: 'gift_card_trade',
+          referenceId: `trade:${trade._id}`,
+          basisAmount: Number(trade.amount),
+          currency: String(trade.currency || 'NGN').toUpperCase(),
+          grossAmount: 0,
+          description: `${trade.type} gift-card trade: ${trade.amount} ${trade.currency}`,
+          user: trade.user,
+        }, session);
+      }
       if (req.admin?.role === 'staff') {
         await AdminTask.updateMany(
           { assignedTo: req.admin._id, relatedGiftCard: trade._id, status: { $in: ['todo', 'in_progress'] } },

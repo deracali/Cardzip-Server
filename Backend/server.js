@@ -40,6 +40,9 @@ import whatsAppRouter from './route/whatsAppRouter.js';
 import telegramRouter from './route/telegramRouter.js';
 import { initializeGiftCardRealtime } from './utils/giftCardRealtime.js';
 import { createSms4AppPage } from './utils/sms4AppCatalog.js';
+import { backfillCompanyIncomeLedger } from './utils/backfillCompanyIncomeLedger.js';
+import { startMonthlyWalletMaintenance } from './utils/monthlyWalletMaintenance.js';
+import { startPushAdScheduler } from './utils/pushAdScheduler.js';
 import requireFeatureEnabled from './middleware/requireFeatureEnabled.js';
 
 const mongoDnsServers = process.env.MONGODB_DNS_SERVERS
@@ -1132,6 +1135,15 @@ const startServer = async () => {
   });
 
   console.log(`Server running on port ${PORT}`);
+  startMonthlyWalletMaintenance();
+  startPushAdScheduler();
+  void backfillCompanyIncomeLedger()
+    .then(({ backfilledGiftCards, backfilledTopUps }) => {
+      if (backfilledGiftCards || backfilledTopUps) {
+        console.info(`Backfilled company income ledger: ${backfilledGiftCards} gift-card trade(s), ${backfilledTopUps} Paystack top-up(s).`);
+      }
+    })
+    .catch((error) => console.error('Company income ledger backfill failed:', error));
   void connectRedis()
     .then(() => startTelegramBot())
     .catch((error) => {

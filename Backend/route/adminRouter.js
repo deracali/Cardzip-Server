@@ -20,6 +20,7 @@ import {
     getWithdrawalPasskeyStatus,
     listAdminWithdrawals,
     listAdministrators,
+    listAdminCompanyTransactions,
     listStaff,
     listTasks,
     reverseAdminWalletFunding,
@@ -37,6 +38,7 @@ import { listAdminSupportRequests, updateAdminSupportRequest } from '../controll
 import { getCompanyExpenses, payCompanyExpense } from '../controller/companyExpenseController.js';
 import { getAdminFeatureSettings, updateFeatureSettings } from '../controller/featureSettingsController.js';
 import { listAdminReports, updateAdminReport } from '../controller/reportController.js';
+import { sendPushNotificationBroadcast } from '../controller/adminPushNotificationController.js';
 
 const adminRoute = express.Router();
 
@@ -59,6 +61,8 @@ adminRoute.post('/administrators', requireSuperadmin, requireWithdrawalPasskey, 
 adminRoute.post('/administrators/reset-password', requireSuperadmin, resetAdministratorPassword);
 adminRoute.put('/update/:id', updateAdmin);
 adminRoute.get('/overview', requireAdminPermission('Overview'), getAdminOverview);
+adminRoute.post('/push-notifications/broadcast', requireAdministrator, sendPushNotificationBroadcast);
+adminRoute.get('/company-transactions', requireAdminPermission('Company Transactions'), listAdminCompanyTransactions);
 adminRoute.get('/wallet', requireAdminPermission('Admin Wallet'), getAdminWalletDashboard);
 adminRoute.get('/add-money', requireAdminPermission('Add Money'), getAdminWalletFunding);
 adminRoute.post('/add-money/:id/reverse', requireAdminPermission('Add Money'), requireAdministrator, reverseAdminWalletFunding);

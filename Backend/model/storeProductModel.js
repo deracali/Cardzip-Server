@@ -59,6 +59,7 @@ const productSchema = new mongoose.Schema({
   isSold: { type: Boolean, default: false },
   image: { type: String, default: '' },
   images: [{ type: String, trim: true }],
+  previewVideoUrl: { type: String, default: '', trim: true },
   colors: [{ type: String, trim: true }],
   stock: { type: Number, default: 0 },
   isActive: { type: Boolean, default: true },

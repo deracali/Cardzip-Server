@@ -1,5 +1,15 @@
 import GiftCard from '../model/giftcardModel.js'; // adjust path as needed
 import { createPaginationMetadata, parsePagination } from '../utils/pagination.js';
+import { calculateGiftCardPayoutRate } from '../utils/giftCardPricing.js';
+
+const withCustomerRates = (card) => {
+  const result = card.toObject();
+  result.types = result.types.map((type) => ({
+    ...type,
+    rate: calculateGiftCardPayoutRate(type.rate),
+  }));
+  return result;
+};
 
 // Create a new gift card
 export const createGiftCard = async (req, res) => {
@@ -105,7 +115,11 @@ export const getGiftCards = async (req, res) => {
       GiftCard.find().sort({ popular: -1, name: 1 }).skip(skip).limit(limit),
       GiftCard.countDocuments(),
     ]);
-    res.json({ success: true, data: cards, pagination: createPaginationMetadata(totalItems, page, limit) });
+    res.json({
+      success: true,
+      data: cards.map(withCustomerRates),
+      pagination: createPaginationMetadata(totalItems, page, limit),
+    });
   } catch (err) {
     console.error('Get GiftCards Error:', err);
     res.status(500).json({ success: false, error: 'Server error' });
@@ -120,7 +134,7 @@ export const getGiftCardById = async (req, res) => {
     if (!card) {
       return res.status(404).json({ success: false, error: 'Gift card not found' });
     }
-    res.json({ success: true, data: card });
+    res.json({ success: true, data: withCustomerRates(card) });
   } catch (err) {
     console.error('Get GiftCard Error:', err);
     res.status(500).json({ success: false, error: 'Server error' });

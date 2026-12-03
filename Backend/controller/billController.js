@@ -436,7 +436,12 @@ const completeVtpassBill = async (bill, providerResponse) => {
   bill.providerReference = String(providerResponse?.content?.transactions?.transactionId || providerResponse?.requestId || '');
   await bill.save();
   try {
-    await recordCompanyProfit({ referenceType: 'bill_payment', referenceId: bill.reference, basisAmount: bill.amount });
+    await recordCompanyProfit({
+      referenceType: 'bill_payment',
+      referenceId: bill.reference,
+      basisAmount: bill.amount,
+      user: bill.user,
+    });
   } catch (accountingError) {
     console.error('Record company profit for VTPass bill payment error:', accountingError);
   }

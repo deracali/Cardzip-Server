@@ -1,0 +1,17 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { calculateCompanyProfit } from '../utils/companyLedger.js';
+
+test('gift-card profit is ₦60 per denomination unit', () => {
+  assert.equal(calculateCompanyProfit(100, 'gift_card_trade'), 6000);
+  assert.equal(calculateCompanyProfit(50, 'gift_card_trade'), 3000);
+});
+
+test('website and app sale profit keeps the 30% company share', () => {
+  assert.equal(calculateCompanyProfit(10000, 'seller_digital_sale'), 3000);
+});
+
+test('Paystack top-ups and monthly maintenance add their fixed company income', () => {
+  assert.equal(calculateCompanyProfit(1, 'paystack_topup_fee'), 50);
+  assert.equal(calculateCompanyProfit(1, 'wallet_maintenance_fee'), 100);
+});

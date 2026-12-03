@@ -25,6 +25,78 @@ export const sendUserPushNotification = async (user, { title, body, data = {} })
   }
 };
 
+export const broadcastPushNotification = async ({ title, body, data = { type: 'admin_broadcast' } }) => {
+  const uniqueTokens = new Set();
+  const errors = new Set();
+  const batch = [];
+  let usersWithDevices = 0;
+  let accepted = 0;
+  let failed = 0;
+
+  const sendBatch = async () => {
+    const messages = batch.splice(0, batch.length);
+    let tickets;
+    try {
+      tickets = await expo.sendPushNotificationsAsync(messages);
+    } catch (error) {
+      failed += messages.length;
+      errors.add(typeof error?.message === 'string' ? error.message : 'Expo could not process a message batch.');
+      console.error('Push notification broadcast batch failed:', error);
+      return;
+    }
+
+    for (let index = 0; index < messages.length; index += 1) {
+      const ticket = Array.isArray(tickets) ? tickets[index] : undefined;
+      if (ticket?.status === 'ok') {
+        accepted += 1;
+      } else {
+        failed += 1;
+        const message = typeof ticket?.message === 'string'
+          ? ticket.message
+          : typeof ticket?.details?.error === 'string' ? ticket.details.error : null;
+        if (message) errors.add(message);
+      }
+    }
+  };
+
+  const cursor = User.find({ pushTokens: { $exists: true, $ne: [] } })
+    .select('pushTokens')
+    .lean()
+    .cursor();
+
+  for await (const user of cursor) {
+    const tokens = [...new Set((Array.isArray(user.pushTokens) ? user.pushTokens : [])
+      .filter((token) => typeof token === 'string' && Expo.isExpoPushToken(token)))];
+    if (!tokens.length) continue;
+    usersWithDevices += 1;
+
+    for (const token of tokens) {
+      if (uniqueTokens.has(token)) continue;
+      uniqueTokens.add(token);
+      batch.push({
+        to: token,
+        sound: 'default',
+        title,
+        body,
+        data,
+        priority: 'high',
+        channelId: 'default',
+      });
+      if (batch.length === 100) await sendBatch();
+    }
+  }
+
+  if (batch.length) await sendBatch();
+
+  return {
+    users: usersWithDevices,
+    devices: uniqueTokens.size,
+    accepted,
+    failed,
+    errors: [...errors].slice(0, 3),
+  };
+};
+
 export const sendAdminNotification = async (title, body, data = {}) => {
   try {
     const configuredIds = (process.env.ADMIN_PUSH_USER_IDS || '')

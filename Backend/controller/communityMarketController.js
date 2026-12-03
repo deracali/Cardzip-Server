@@ -52,7 +52,7 @@ const ensurePromotionPricing = () => CommunityPromotionPricing.findOneAndUpdate(
 );
 
 const parseListingPreferences = (rawPreferences) => {
-  if (rawPreferences === undefined) return { categories: [], searches: [] };
+  if (rawPreferences === undefined) return { categories: [], searches: [], products: [] };
   if (typeof rawPreferences !== 'string' || rawPreferences.length > 5000) {
     throw new Error('Product preferences are invalid.');
   }
@@ -78,7 +78,14 @@ const parseListingPreferences = (rawPreferences) => {
       return term.length >= 3 ? [term] : [];
     })
     : [];
-  return { categories, searches };
+  const products = Array.isArray(preferences.products)
+    ? preferences.products.slice(0, 30).flatMap((entry) => (
+      mongoose.isValidObjectId(entry?.id)
+        ? [String(entry.id)]
+        : []
+    ))
+    : [];
+  return { categories, searches, products };
 };
 
 export const getCommunityListings = async (req, res) => {
@@ -86,7 +93,7 @@ export const getCommunityListings = async (req, res) => {
     const { page, limit, skip } = parsePagination(req.query, 20, 50);
     const filter = { isActive: true, moderationStatus: { $ne: 'suspended' } };
     const search = typeof req.query.search === 'string' ? req.query.search.trim().slice(0, 100) : '';
-    const { categories, searches } = parseListingPreferences(req.query.preferences);
+    const { categories, searches, products } = parseListingPreferences(req.query.preferences);
     if (search) {
       const expression = new RegExp(escapeRegex(search), 'i');
       filter.$or = [{ title: expression }, { category: expression }, { description: expression }];
@@ -109,20 +116,19 @@ export const getCommunityListings = async (req, res) => {
       })),
     ];
     const hasInterestMatch = { $or: interestMatches };
+    const hasViewedProductMatch = {
+      $in: [{ $toString: '$_id' }, products],
+    };
     const [communityListings, promotedDigitalAssets, totalCommunityListings] = await Promise.all([
       CommunityListing.aggregate([
         { $match: filter },
         {
           $addFields: {
             interestRank: {
-              $cond: [hasInterestMatch, 1, 0],
+              $cond: [hasViewedProductMatch, 2, { $cond: [hasInterestMatch, 1, 0] }],
             },
             promotionRank: {
-              $cond: [
-                { $gt: ['$promotionExpiresAt', new Date()] },
-                { $cond: [hasInterestMatch, 2, 1] },
-                0,
-              ],
+              $cond: [{ $gt: ['$promotionExpiresAt', new Date()] }, 1, 0],
             },
           },
         },
@@ -143,6 +149,8 @@ export const getCommunityListings = async (req, res) => {
             createdAt: 1,
             promotionExpiresAt: 1,
             isPromoted: { $gt: ['$promotionExpiresAt', new Date()] },
+            promotionRank: 1,
+            interestRank: 1,
           },
         },
         { $limit: 5000 },
@@ -165,6 +173,7 @@ export const getCommunityListings = async (req, res) => {
     const now = new Date();
     const searchTerms = search.toLowerCase().split(/\s+/).filter(Boolean);
     const interestTerms = [...categories, ...searches].filter(Boolean);
+    const viewedProductIds = new Set(products);
     const seenDigitalAssets = new Set();
     const promotedListings = promotedDigitalAssets.flatMap((promotion) => {
       const asset = promotion.digitalAsset;
@@ -175,6 +184,7 @@ export const getCommunityListings = async (req, res) => {
       const searchableText = `${asset.name} ${asset.category} ${asset.description}`.toLowerCase();
       if (searchTerms.length && !searchTerms.every((term) => searchableText.includes(term))) return [];
       const matchingInterest = interestTerms.some((term) => searchableText.includes(term));
+      const directlyViewed = viewedProductIds.has(assetId);
       return [{
         _id: assetId,
         promotionId: String(promotion._id),
@@ -194,8 +204,8 @@ export const getCommunityListings = async (req, res) => {
         isDigitalAsset: true,
         productType: asset.productType,
         slug: asset.slug,
-        promotionRank: matchingInterest ? 3 : 2,
-        interestRank: matchingInterest ? 1 : 0,
+        promotionRank: 1,
+        interestRank: directlyViewed ? 2 : matchingInterest ? 1 : 0,
       }];
     });
     const combinedListings = [
@@ -211,13 +221,24 @@ export const getCommunityListings = async (req, res) => {
       || right.interestRank - left.interestRank
       || new Date(right.createdAt || 0).getTime() - new Date(left.createdAt || 0).getTime()
     ));
-    const listings = combinedListings.slice(skip, skip + limit);
+    const promotedResults = combinedListings.filter((listing) => listing.promotionRank > 0);
+    const regularListings = combinedListings.filter((listing) => listing.promotionRank === 0);
+    const listings = [
+      ...promotedResults,
+      ...regularListings.slice(skip, skip + limit),
+    ];
     const publicListings = listings.map(({ promotionRank, interestRank, ...listing }) => listing);
     const totalItems = totalCommunityListings + promotedListings.length;
+    const regularCommunityCount = Math.max(
+      0,
+      totalCommunityListings - communityListings.filter((listing) => listing.promotionRank > 0).length,
+    );
+    const pagination = createPaginationMetadata(regularCommunityCount, page, limit);
+    pagination.totalItems = totalItems;
     return res.json({
       success: true,
       data: publicListings,
-      pagination: createPaginationMetadata(totalItems, page, limit),
+      pagination,
     });
   } catch (error) {
     console.error('Community listing query error:', error);

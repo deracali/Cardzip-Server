@@ -6,6 +6,7 @@ import { downloadProductFileFromR2, getR2ObjectKey } from '../utils/r2Storage.js
 import Payment from '../model/paymentModel.js';
 import AdCampaign from '../model/adCampaignModel.js';
 import AdPlacement from '../model/adPlacementModel.js';
+import PushAdCampaign from '../model/pushAdCampaignModel.js';
 import StoreOrder from '../model/storeOrderModel.js';
 import StoreProduct from '../model/storeProductModel.js';
 import CommunityListing from '../model/communityListingModel.js';
@@ -193,7 +194,7 @@ const getSellerDigitalAssetReceipt = async (payment, session) => {
 
 export const initializePaystackPayment = async (req, res) => {
   const purpose = req.body.purpose || 'wallet_funding';
-  if (!['wallet_funding', 'store_order', 'banner_ad', 'community_promotion', 'digital_product', 'seller_digital_asset'].includes(purpose)) {
+  if (!['wallet_funding', 'store_order', 'banner_ad', 'push_notification_ad', 'community_promotion', 'digital_product', 'seller_digital_asset'].includes(purpose)) {
     return res.status(400).json({ success: false, message: 'Select a supported Paystack payment purpose.' });
   }
   const allowedCallbackUrls = (process.env.PAYSTACK_CALLBACK_URLS || process.env.PAYSTACK_CALLBACK_URL || '')
@@ -215,6 +216,7 @@ export const initializePaystackPayment = async (req, res) => {
   let processingFee = 0;
   let orderData = null;
   let adCampaign = null;
+  let pushAdCampaign = null;
   let promotionData = null;
   let digitalProductData = null;
   let sellerDigitalAssetData = null;
@@ -260,6 +262,25 @@ export const initializePaystackPayment = async (req, res) => {
     } catch (error) {
       console.error('Load advertisement payment details error:', error);
       return res.status(500).json({ success: false, message: 'Could not load this advertisement reservation.' });
+    }
+  }
+  if (purpose === 'push_notification_ad') {
+    if (!mongoose.isValidObjectId(req.body.pushAdCampaignId)) {
+      return res.status(400).json({ success: false, message: 'A valid one-time push advertisement request is required.' });
+    }
+    try {
+      pushAdCampaign = await PushAdCampaign.findOne({
+        _id: req.body.pushAdCampaignId,
+        advertiser: req.authUserId,
+        status: 'pending_payment',
+      });
+      if (!pushAdCampaign) {
+        return res.status(404).json({ success: false, message: 'This push advertisement request is no longer available.' });
+      }
+      amount = pushAdCampaign.amount;
+    } catch (error) {
+      console.error('Load push advertisement payment details error:', error);
+      return res.status(500).json({ success: false, message: 'Could not load this push advertisement request.' });
     }
   }
   if (purpose === 'community_promotion') {
@@ -441,10 +462,13 @@ export const initializePaystackPayment = async (req, res) => {
       processingFee,
       purpose,
       campaign: adCampaign?._id || null,
+      pushAdCampaign: pushAdCampaign?._id || null,
       metadata: purpose === 'store_order'
         ? orderData
         : purpose === 'banner_ad'
           ? { campaignId: String(adCampaign._id) }
+          : purpose === 'push_notification_ad'
+            ? { pushAdCampaignId: String(pushAdCampaign._id) }
           : purpose === 'digital_product'
             ? digitalProductData
             : purpose === 'seller_digital_asset'
@@ -456,6 +480,10 @@ export const initializePaystackPayment = async (req, res) => {
     if (adCampaign) {
       adCampaign.paymentReference = reference;
       await adCampaign.save();
+    }
+    if (pushAdCampaign) {
+      pushAdCampaign.paymentReference = reference;
+      await pushAdCampaign.save();
     }
     if (purpose === 'wallet_funding') {
       const userWithBalance = await User.findById(user._id).select('walletBalance walletCurrency');
@@ -489,6 +517,7 @@ export const initializePaystackPayment = async (req, res) => {
           wallet_amount: amount,
           processing_fee: processingFee,
           ...(adCampaign ? { campaign_id: String(adCampaign._id) } : {}),
+          ...(pushAdCampaign ? { push_ad_campaign_id: String(pushAdCampaign._id) } : {}),
           ...(promotionData ? {
             listing_id: promotionData.listingId,
             promotion_duration: promotionData.duration,
@@ -518,6 +547,12 @@ export const initializePaystackPayment = async (req, res) => {
           AdCampaign.updateOne({ _id: adCampaign._id, status: 'pending_payment' }, { $set: { status: 'failed' } }),
           AdPlacement.updateOne({ _id: adCampaign.placement, holdCampaign: adCampaign._id }, { $set: { holdCampaign: null, holdExpiresAt: null } }),
         ]);
+      }
+      if (pushAdCampaign) {
+        await PushAdCampaign.updateOne(
+          { _id: pushAdCampaign._id, status: 'pending_payment' },
+          { $set: { status: 'failed', reviewNote: 'Paystack checkout could not be initialized.' } },
+        );
       }
       console.error('Paystack initialization rejected:', result.message || response.status);
       return res.status(502).json({ success: false, message: 'Could not start Paystack checkout. Please try again.' });
@@ -563,6 +598,12 @@ export const initializePaystackPayment = async (req, res) => {
             AdPlacement.updateOne({ _id: campaign.placement, holdCampaign: campaign._id }, { $set: { holdCampaign: null, holdExpiresAt: null } }),
           ]).catch((cleanupError) => console.error('Could not release failed advertisement checkout:', cleanupError));
         }
+      }
+      if (paymentRecord?.purpose === 'push_notification_ad' && paymentRecord.pushAdCampaign) {
+        await PushAdCampaign.updateOne(
+          { _id: paymentRecord.pushAdCampaign, status: 'pending_payment' },
+          { $set: { status: 'failed', reviewNote: 'Paystack checkout could not be initialized.' } },
+        ).catch((cleanupError) => console.error('Could not mark failed push advertisement checkout:', cleanupError));
       }
     }
     return res.status(error.statusCode || 502).json({
@@ -617,6 +658,13 @@ const failPendingPayment = async (payment, reason, providerData = {}) => {
           );
         }
       }
+      if (current.purpose === 'push_notification_ad' && current.pushAdCampaign) {
+        await PushAdCampaign.updateOne(
+          { _id: current.pushAdCampaign, status: 'pending_payment' },
+          { $set: { status: 'failed', reviewNote: reason.slice(0, 500) } },
+          { session },
+        );
+      }
     });
   } finally {
     await session.endSession();
@@ -634,6 +682,7 @@ export const verifyPaystackPayment = async (req, res) => {
     if (payment.status === 'completed') {
       const order = payment.order ? await StoreOrder.findById(payment.order) : null;
       const campaign = payment.campaign ? await AdCampaign.findById(payment.campaign) : null;
+      const pushAdCampaign = payment.pushAdCampaign ? await PushAdCampaign.findById(payment.pushAdCampaign) : null;
       const promotion = payment.purpose === 'community_promotion'
         ? await CommunityPromotion.findOne({ payment: payment._id })
         : null;
@@ -646,7 +695,7 @@ export const verifyPaystackPayment = async (req, res) => {
       const sellerDigitalAsset = payment.purpose === 'seller_digital_asset'
         ? await getSellerDigitalAssetReceipt(payment)
         : null;
-      return res.json({ success: true, data: { status: 'completed', order, campaign, promotion, digitalProduct, sellerDigitalAsset, balance: user?.walletBalance, currency: user?.walletCurrency } });
+      return res.json({ success: true, data: { status: 'completed', order, campaign, pushAdCampaign, promotion, digitalProduct, sellerDigitalAsset, balance: user?.walletBalance, currency: user?.walletCurrency } });
     }
     if (payment.status === 'failed') {
       return res.status(409).json({ success: false, message: payment.failureReason || 'This payment was not successful.' });
@@ -680,6 +729,7 @@ export const verifyPaystackPayment = async (req, res) => {
             ? await User.findById(currentPayment.user).select('walletBalance walletCurrency').session(session)
             : null;
           const currentCampaign = currentPayment.campaign ? await AdCampaign.findById(currentPayment.campaign).session(session) : null;
+          const currentPushAdCampaign = currentPayment.pushAdCampaign ? await PushAdCampaign.findById(currentPayment.pushAdCampaign).session(session) : null;
           const currentPromotion = currentPayment.purpose === 'community_promotion'
             ? await CommunityPromotion.findOne({ payment: currentPayment._id }).session(session)
             : null;
@@ -689,7 +739,7 @@ export const verifyPaystackPayment = async (req, res) => {
           const sellerDigitalAsset = currentPayment.purpose === 'seller_digital_asset'
             ? await getSellerDigitalAssetReceipt(currentPayment, session)
             : null;
-          resultData = { status: 'completed', order: currentOrder, campaign: currentCampaign, promotion: currentPromotion, digitalProduct, sellerDigitalAsset, balance: user?.walletBalance, currency: user?.walletCurrency };
+          resultData = { status: 'completed', order: currentOrder, campaign: currentCampaign, pushAdCampaign: currentPushAdCampaign, promotion: currentPromotion, digitalProduct, sellerDigitalAsset, balance: user?.walletBalance, currency: user?.walletCurrency };
           return;
         }
         if (currentPayment.status !== 'pending') {
@@ -744,6 +794,15 @@ export const verifyPaystackPayment = async (req, res) => {
               providerFee: Number(result.data.fees || 0) / 100,
             }], { session });
           }
+          await recordCompanyProfit({
+            referenceType: 'paystack_topup_fee',
+            referenceId: currentPayment.reference,
+            basisAmount: 1,
+            grossAmount: currentPayment.amount,
+            currency: 'NGN',
+            description: `₦50 company fee for Paystack wallet funding`,
+            user: user._id,
+          }, session);
           currentPayment.channel = String(result.data.channel || '');
           currentPayment.providerFee = Number(result.data.fees || 0) / 100;
           resultData = { status: 'completed', balance: user.walletBalance, currency: user.walletCurrency };
@@ -781,10 +840,35 @@ export const verifyPaystackPayment = async (req, res) => {
             referenceType: 'banner_ad',
             referenceId: currentPayment.reference,
             basisAmount: currentPayment.amount,
+            user: currentPayment.user,
           }, session);
           currentPayment.channel = String(result.data.channel || '');
           currentPayment.providerFee = Number(result.data.fees || 0) / 100;
           resultData = { status: 'completed', campaign };
+        } else if (currentPayment.purpose === 'push_notification_ad') {
+          const pushCampaign = await PushAdCampaign.findOne({
+            _id: currentPayment.pushAdCampaign,
+            advertiser: currentPayment.user,
+            status: 'pending_payment',
+          }).session(session);
+          if (!pushCampaign) {
+            const transactionError = new Error('The one-time push advertisement request is unavailable; contact support with this payment reference.');
+            transactionError.statusCode = 409;
+            throw transactionError;
+          }
+          pushCampaign.status = 'pending_review';
+          pushCampaign.paidAt = new Date();
+          await pushCampaign.save({ session });
+          await recordCompanyProfit({
+            referenceType: 'push_notification_ad',
+            referenceId: currentPayment.reference,
+            basisAmount: currentPayment.amount,
+            user: currentPayment.user,
+            description: 'One-time push notification advertisement fee',
+          }, session);
+          currentPayment.channel = String(result.data.channel || '');
+          currentPayment.providerFee = Number(result.data.fees || 0) / 100;
+          resultData = { status: 'completed', pushAdCampaign: pushCampaign };
         } else if (currentPayment.purpose === 'community_promotion') {
           const promotionDetails = currentPayment.metadata;
           const isDigitalAssetPromotion = promotionDetails?.targetType === 'digital_asset';
@@ -827,6 +911,7 @@ export const verifyPaystackPayment = async (req, res) => {
             referenceType: 'community_promotion',
             referenceId: currentPayment.reference,
             basisAmount: currentPayment.amount,
+            user: currentPayment.user,
           }, session);
           currentPayment.channel = String(result.data.channel || '');
           currentPayment.providerFee = Number(result.data.fees || 0) / 100;
@@ -923,6 +1008,7 @@ export const verifyPaystackPayment = async (req, res) => {
             referenceType: 'seller_digital_sale',
             referenceId: currentPayment.reference,
             basisAmount: currentPayment.amount,
+            user: currentPayment.user,
           }, session);
           currentPayment.channel = String(result.data.channel || '');
           currentPayment.providerFee = Number(result.data.fees || 0) / 100;
@@ -963,6 +1049,7 @@ export const verifyPaystackPayment = async (req, res) => {
             referenceType: 'store_order',
             referenceId: order.orderNumber,
             basisAmount: order.subtotal,
+            user: currentPayment.user,
           }, session);
           resultData = { status: 'completed', order };
         }

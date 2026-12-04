@@ -11,7 +11,7 @@ export const COMPANY_PROFIT_RATES = {
   banner_ad: 1,
   push_notification_ad: 1,
   community_promotion: 1,
-  gift_card_trade: 60,
+  gift_card_trade: 30,
   paystack_topup_fee: 50,
   wallet_maintenance_fee: 100,
   bill_vat_fee: 1,

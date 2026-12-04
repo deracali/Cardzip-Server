@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { calculateCompanyProfit } from '../utils/companyLedger.js';
 
-test('gift-card profit is ₦60 per denomination unit', () => {
-  assert.equal(calculateCompanyProfit(100, 'gift_card_trade'), 6000);
-  assert.equal(calculateCompanyProfit(50, 'gift_card_trade'), 3000);
+test('gift-card profit is ₦30 per denomination unit', () => {
+  assert.equal(calculateCompanyProfit(100, 'gift_card_trade'), 3000);
+  assert.equal(calculateCompanyProfit(50, 'gift_card_trade'), 1500);
 });
 
 test('website and app sale profit keeps the 30% company share', () => {

@@ -5,7 +5,11 @@ import dotenv from 'dotenv';
 import { readFile } from 'node:fs/promises';
 import GiftCard from "../model/cardRequestModel.js";
 import GiftCardCatalog from '../model/giftcardModel.js';
-import { calculateGiftCardPayoutRate } from '../utils/giftCardPricing.js';
+import {
+  calculateGiftCardPayoutRate,
+  getGiftCardCountryName,
+  getGiftCardRateForAmount,
+} from '../utils/giftCardPricing.js';
 import User from '../model/userModel.js';
 import WalletTransaction from '../model/walletTransactionModel.js';
 import AdminTask from '../model/adminTaskModel.js';
@@ -126,19 +130,23 @@ export const createGiftCard = async (req, res) => {
       if (!catalogCard) {
         return res.status(400).json({ success: false, message: 'Select a gift card from the available catalog.' });
       }
-      const selectedRate = catalogCard.types.find((item) => (
-        normalizedRegion
-          ? String(item.country || '').toLowerCase() === normalizedRegion.toLowerCase()
-          : String(item.currency || '').toUpperCase() === normalizedCurrency
+      const requestedCountry = getGiftCardCountryName(normalizedRegion).toLowerCase();
+      const ratesForCountry = catalogCard.types.filter((item) => (
+        !requestedCountry
+        || getGiftCardCountryName(item.country).toLowerCase() === requestedCountry
       ));
+      const ratesForSelection = normalizedRegion
+        ? ratesForCountry
+        : ratesForCountry.filter((item) => String(item.currency || '').toUpperCase() === normalizedCurrency);
+      const selectedRate = getGiftCardRateForAmount(ratesForSelection, parsedAmount, cardType);
       if (!selectedRate || String(selectedRate.currency || '').toUpperCase() !== normalizedCurrency || !Number.isFinite(selectedRate.rate) || selectedRate.rate <= 0) {
-        return res.status(400).json({ success: false, message: 'The selected gift card has no valid payout rate for this region and currency.' });
+        return res.status(400).json({ success: false, message: 'The selected gift card has no valid payout rate for this country, amount, and currency.' });
       }
       const payoutRate = calculateGiftCardPayoutRate(selectedRate.rate);
       if (payoutRate <= 0) {
-        return res.status(400).json({ success: false, message: 'The selected gift card has no valid payout rate after the rate adjustment.' });
+        return res.status(400).json({ success: false, message: 'The selected gift card has no positive payout rate for this region.' });
       }
-      normalizedRegion = selectedRate.country;
+      normalizedRegion = getGiftCardCountryName(selectedRate.country);
       parsedExchangeRate = payoutRate;
       parsedNgnAmount = Math.round(parsedAmount * payoutRate * 100) / 100;
       selectedCatalogCardId = catalogCard._id;

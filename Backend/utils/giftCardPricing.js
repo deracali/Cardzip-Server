@@ -83,13 +83,46 @@ export const getGiftCardRateForAmount = (rates, requestedAmount, requestedCardTy
 
   const matches = matchingRates.map((rate, index) => {
     const rules = getAmountRules(rate.country);
-    if (rules.length && getMatchingRules(rules, amount).length === 0) return null;
+    const matchingRules = rules.length ? getMatchingRules(rules, amount) : [];
+    if (rules.length && matchingRules.length === 0) return null;
     const category = String(rate.country || '').split('/').slice(1).join('/');
-    return { rate, index, hasAmountTier: /\bmultiple\b|\brange\b/i.test(category) };
+    matchingRules.sort((left, right) => (
+      right.multiple - left.multiple
+      || left.min - right.min
+      || (left.max - left.min) - (right.max - right.min)
+    ));
+    return {
+      rate,
+      index,
+      rule: matchingRules[0],
+      hasAmountTier: /\bmultiple\b|\brange\b/i.test(category),
+    };
   }).filter(Boolean);
 
   const tierMatches = matches.filter((match) => match.hasAmountTier);
   const candidates = tierMatches.length ? tierMatches : matches;
-  candidates.sort((left, right) => left.index - right.index);
+  const comparePhysicalRules = (left, right) => {
+    const leftRule = left.rule;
+    const rightRule = right.rule;
+    const leftWidth = leftRule ? leftRule.max - leftRule.min : Number.POSITIVE_INFINITY;
+    const rightWidth = rightRule ? rightRule.max - rightRule.min : Number.POSITIVE_INFINITY;
+    const leftBoundary = requestedAmount === leftRule?.max ? 2 : requestedAmount === leftRule?.min ? 0 : 1;
+    const rightBoundary = requestedAmount === rightRule?.max ? 2 : requestedAmount === rightRule?.min ? 0 : 1;
+
+    return (rightRule?.multiple || 0) - (leftRule?.multiple || 0)
+      || (leftRule?.min || 0) - (rightRule?.min || 0)
+      || rightBoundary - leftBoundary
+      || (leftBoundary === 0 ? rightWidth - leftWidth : leftWidth - rightWidth)
+      || left.index - right.index;
+  };
+  const compareDigitalRules = (left, right) => (
+    (right.rule?.multiple || 0) - (left.rule?.multiple || 0)
+    || left.index - right.index
+  );
+  candidates.sort((left, right) => (
+    preferredType === 'physical'
+      ? comparePhysicalRules(left, right)
+      : preferredType === 'digital' ? compareDigitalRules(left, right) : left.index - right.index
+  ));
   return candidates[0]?.rate || null;
 };

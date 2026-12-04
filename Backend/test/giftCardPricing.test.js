@@ -73,11 +73,14 @@ test('gift-card card type does not use the opposite physical or code rate', () =
   assert.equal(getGiftCardRateForAmount(rates, 50, 'E-code / Digital'), null);
 });
 
-test('gift-card tier selection follows catalog order among eligible amount tiers', () => {
+test('gift-card physical tier selection prefers matching denomination and tighter range', () => {
   const rates = [
     { country: 'Spain/Physical fixed (50)', rate: 1066.63 },
     { country: 'Spain/Physical multiple (50(0~50))', rate: 1075.75 },
     { country: 'Spain/Physical multiple (50(50~51))', rate: 1085.88 },
+    { country: 'Spain/Physical multiple (5(30~190))', rate: 1033.2 },
+    { country: 'Spain/Physical multiple (5(10~190))', rate: 1057.51 },
+    { country: 'Spain/Physical multiple (5(10~90))', rate: 1047.38 },
     { country: 'Spain/Code multiple (5(10~95), 5(10~250))', rate: 1047.38 },
     { country: 'Spain/Code multiple (5(10~90))', rate: 1037.25 },
     { country: 'Spain/Physical multiple (50(100~250))', rate: 1108.16 },
@@ -85,22 +88,39 @@ test('gift-card tier selection follows catalog order among eligible amount tiers
   ];
 
   const ecodeRate = getGiftCardRateForAmount(rates, 50, 'E-code / Digital');
+  const ecodeThirtyRate = getGiftCardRateForAmount(rates, 30, 'E-code / Digital');
   const physicalFiftyRate = getGiftCardRateForAmount(rates, 50, 'Physical card');
+  const physicalThirtyRate = getGiftCardRateForAmount(rates, 30, 'Physical card');
   const physicalHundredRate = getGiftCardRateForAmount(rates, 100, 'Physical card');
 
-  assert.equal(ecodeRate, rates[3]);
+  assert.equal(ecodeRate, rates[6]);
   assert.equal(Math.round(50 * ecodeRate.rate * 100) / 100, 52369);
+  assert.equal(Math.round(30 * ecodeThirtyRate.rate * 100) / 100, 31421.4);
   assert.equal(physicalFiftyRate, rates[1]);
   assert.equal(Math.floor(50 * physicalFiftyRate.rate), 53787);
-  assert.equal(physicalHundredRate, rates[5]);
-  assert.equal(getGiftCardRateForAmount(rates, 150, 'Physical card'), rates[5]);
+  assert.equal(physicalThirtyRate, rates[5]);
+  assert.equal(Math.round(30 * physicalThirtyRate.rate * 100) / 100, 31421.4);
+  assert.equal(physicalHundredRate, rates[8]);
+  assert.equal(getGiftCardRateForAmount(rates, 150, 'Physical card'), rates[9]);
 });
 
-test('gift-card tier selection preserves the first eligible catalog entry', () => {
+test('gift-card physical tier selection prefers the highest matching denomination', () => {
   const rates = [
     { country: 'France/Physical multiple (5(10~90))', rate: 100 },
     { country: 'France/Physical multiple (10(10~100))', rate: 200 },
   ];
 
-  assert.equal(getGiftCardRateForAmount(rates, 50, 'Physical card'), rates[0]);
+  assert.equal(getGiftCardRateForAmount(rates, 50, 'Physical card'), rates[1]);
+});
+
+test('gift-card 100 EUR E-code uses the matching 100-unit tier', () => {
+  const rates = [
+    { country: 'Spain/Code multiple (5(10~250))', rate: 1047.38 },
+    { country: 'Spain/Code multiple (100(100~200))', rate: 1057.71 },
+  ];
+
+  const selectedRate = getGiftCardRateForAmount(rates, 100, 'E-code / Digital');
+
+  assert.equal(selectedRate, rates[1]);
+  assert.equal(Math.floor(100 * selectedRate.rate), 105771);
 });
